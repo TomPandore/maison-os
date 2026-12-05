@@ -53,14 +53,16 @@ def load_scenes(raw: Any) -> dict[str, Scene]:
     return out
 
 
-def room_off(hub: Hub, room: str) -> Scene | None:
-    """« Tout éteindre » : une ambiance faite à la volée, qui éteint ce qui est allumé dans la pièce."""
+def room_off(hub: Hub, room: str, *, lights_only: bool = False) -> Scene | None:
+    """« Tout éteindre » : une ambiance faite à la volée, qui éteint ce qui est allumé dans la pièce.
+    `lights_only` (automatismes) : seulement les lumières, jamais une prise (ordinateur, chauffage…)."""
     want = room.strip().lower()
     if not want:
         return None
     devs = [d for d in hub.devices.values()
             if (d.effective_room or "").strip().lower() == want and not d.hidden
-            and "on" in d.points and d.points["on"].spec.access.writable]
+            and "on" in d.points and d.points["on"].spec.access.writable
+            and (not lights_only or d.kind == "light")]
     if not devs:
         return None
     name = devs[0].effective_room or room

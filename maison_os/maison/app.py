@@ -15,10 +15,11 @@ from starlette.routing import Mount
 from .api.http import HostGuard, build_routes
 from .api.mcp_tools import build_mcp
 from .api.people import People
-from .api.tableau import build_tableau_routes
+from .api.tableau import build_tableau_routes, load_layout
 from .config import Config, PinGuard
 from .core.guard import GuardPolicy
 from .core.hub import Hub
+from .core.automations import AutomationEngine, load_automations
 from .core.scenes import load_scenes
 from .drivers.matter import MatterDriver
 from .drivers.esphome import EspHomeDriver
@@ -31,6 +32,7 @@ log = logging.getLogger("maison")
 def build_hub(cfg: Config) -> Hub:
     hub = Hub(cfg.data_dir, GuardPolicy.from_config(cfg.raw.get("guard", {})), rooms=cfg.raw.get("rooms", []))
     hub.scenes = load_scenes(cfg.raw.get("scenes"))
+    hub.automations = AutomationEngine(hub, load_automations(cfg.raw.get("automations")), location=_location(cfg))
     drivers = cfg.raw.get("drivers", {})
     m = drivers.get("matter") or {}
     if m.get("enabled", True):
@@ -47,6 +49,21 @@ def build_hub(cfg: Config) -> Hub:
     if e.get("devices") and e.get("enabled", True):
         hub.add_driver(EspHomeDriver(list(e["devices"]), read_only=bool(e.get("read_only", True))))
     return hub
+
+
+def _location(cfg: Config) -> dict[str, float] | None:
+    """Position de la maison (soleil) : `location` du maison.yaml, sinon celle du tableau."""
+    loc = cfg.raw.get("location")
+    if not loc and cfg.data_dir:
+        try:
+            loc = (load_layout(cfg.data_dir) or {}).get("sun")
+        except Exception:  # noqa: BLE001 — un tableau illisible ne bloque pas les automatismes
+            loc = None
+    try:
+        lat, lon = float(loc["lat"]), float(loc["lon"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    return {"lat": lat, "lon": lon} if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
 def build_app(cfg: Config, hub: Hub | None = None) -> Starlette:

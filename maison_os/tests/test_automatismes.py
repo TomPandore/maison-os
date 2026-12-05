@@ -1,0 +1,282 @@
+"""Automatismes : pièce vide → tout éteindre ; arrivée → ambiance selon le soleil, s'il fait sombre.
+
+Faux pilote en mémoire, durées raccourcies (dixièmes de seconde au lieu de minutes).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+
+from maison.core import automations as automations_mod
+from maison.core.automations import AutomationEngine, is_night, load_automations
+from maison.core.guard import GuardPolicy
+from maison.core.hub import Hub
+from maison.core.model import Access, Device, Kind, Point, PointSpec
+from maison.core.scenes import load_scenes
+from maison.drivers.base import Driver
+
+from .test_matter import wait_for
+
+PRES, LUX, L1, L2, CHILD, PLUG = "faux:presence", "faux:lux", "faux:lampe1", "faux:lampe2", "faux:veilleuse", "faux:prise"
+PARIS = {"lat": 48.9, "lon": 2.3}
+NIGHT = datetime(2026, 12, 5, 20, 0, tzinfo=timezone.utc)   # 21 h à Paris, en décembre
+DAY = datetime(2026, 12, 5, 11, 0, tzinfo=timezone.utc)
+
+
+class FakeDriver(Driver):
+    id = "faux"
+
+    def __init__(self):
+        self.orders: list[tuple[str, str, Any]] = []
+
+    async def run(self, hub: Hub) -> None:
+        def light(uid, room):
+            return Device(uid, "faux", uid, "light", native_room=room, points={
+                "on": Point(PointSpec("on", Kind.BOOL, Access.READ_WRITE), False),
+                "brightness": Point(PointSpec("brightness", Kind.INT, Access.READ_WRITE, minimum=0, maximum=100), 50)})
+        hub.upsert_device(light(L1, "Bureau"))
+        hub.upsert_device(light(L2, "Bureau"))
+        hub.upsert_device(light(CHILD, "Chambre enfant"))
+        hub.upsert_device(Device(PLUG, "faux", "prise PC", "switch", native_room="Bureau", points={
+            "on": Point(PointSpec("on", Kind.BOOL, Access.READ_WRITE), True)}))
+        hub.upsert_device(Device(PRES, "faux", "présence", "sensor", native_room="Bureau",
+                                 points={"occupied": Point(PointSpec("occupied", Kind.BOOL), False)}))
+        hub.upsert_device(Device(LUX, "faux", "lumière", "sensor", native_room="Bureau",
+                                 points={"illuminance": Point(PointSpec("illuminance", Kind.INT), 5)}))
+        await asyncio.Event().wait()
+
+    async def command(self, device: Device, key: str, value: Any) -> None:
+        self.orders.append((device.id, key, value))
+        self.hub.update_point(device.id, key, value)
+
+
+RULES = [
+    {"id": "bureau-vide", "when": {"device": PRES, "key": "occupied", "is": False, "for_s": 0.3},
+     "do": {"room_off": "Bureau"}},
+    {"id": "bureau-arrivee", "when": {"device": PRES, "key": "occupied", "is": True, "after_other_s": 0.2},
+     "only_if": [{"room_lights_off": "Bureau"}, {"device": LUX, "key": "illuminance", "below": 40}],
+     "do": {"scene_by_sun": {"day": "travail", "night": "soiree"}}},
+]
+SCENES = [
+    {"id": "travail", "name": "Travail", "room": "Bureau", "actions": [
+        {"device": L1, "on": True, "brightness": 100}, {"device": L2, "on": True, "brightness": 75}]},
+    {"id": "soiree", "name": "Soirée", "room": "Bureau", "actions": [
+        {"device": L1, "on": False}, {"device": L2, "on": True, "brightness": 30}]},
+    {"id": "mal-ecrite", "name": "Débordement", "room": "Bureau", "actions": [
+        {"device": L1, "on": True}, {"device": CHILD, "on": True}]},
+]
+
+
+@pytest.fixture
+async def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(automations_mod, "MIN_OFF_S", 0)  # des dixièmes de seconde au lieu de minutes
+    hub = Hub(tmp_path, GuardPolicy.from_config({"protected_rooms": ["Chambre enfant"], "quiet_start": "00:00",
+                                                 "quiet_end": "23:59"}))  # heures calmes : l'automatisme passe quand même
+    drv = FakeDriver()
+    drv.hub = hub
+    hub.add_driver(drv)
+    hub.scenes = load_scenes(SCENES)
+    clock = {"now": NIGHT}
+    hub.automations = AutomationEngine(hub, load_automations(RULES), location=PARIS, now=lambda: clock["now"])
+    await hub.start()
+    await wait_for(lambda: len(hub.devices) == 6)
+    try:
+        yield hub, drv, clock
+    finally:
+        await hub.stop()
+
+
+def on(hub, uid):
+    return hub.devices[uid].points["on"].value
+
+
+def journal(hub, auto_id):
+    return [e for e in hub.journal.tail(50) if e.get("action") == "automatisme" and e.get("id") == auto_id]
+
+
+async def test_empty_room_turns_off_after_delay_only_once(home):
+    hub, drv, _ = home
+    for uid in (L1, L2, CHILD):
+        hub.update_point(uid, "on", True)
+    hub.update_point(PRES, "occupied", True)
+    await asyncio.sleep(0.05)
+    hub.update_point(PRES, "occupied", False)
+    await asyncio.sleep(0.15)
+    assert on(hub, L1) and on(hub, L2)  # pas encore : 0,3 s
+    await wait_for(lambda: not on(hub, L1) and not on(hub, L2), timeout=2)
+    assert on(hub, CHILD)  # une autre pièce n'est jamais touchée
+    assert on(hub, PLUG)  # une prise (ordinateur, chauffage…) non plus : seulement les lumières
+    e = journal(hub, "bureau-vide")
+    assert e and e[-1]["origin"] == "automation" and e[-1]["actor"] == "automatisme:bureau-vide"
+    # rallumée à la main pendant que la pièce reste vide : on ne la réteint pas en boucle
+    hub.update_point(L1, "on", True)
+    await asyncio.sleep(0.5)
+    assert on(hub, L1)
+
+
+async def test_coming_back_cancels_the_timer(home):
+    hub, _, _ = home
+    hub.update_point(L1, "on", True)
+    hub.update_point(PRES, "occupied", True)
+    await asyncio.sleep(0.05)
+    hub.update_point(PRES, "occupied", False)
+    await asyncio.sleep(0.15)
+    hub.update_point(PRES, "occupied", True)  # revenu avant les 0,3 s
+    await asyncio.sleep(0.4)
+    assert on(hub, L1)
+
+
+async def test_offline_sensor_never_turns_off(home):
+    hub, _, _ = home
+    hub.update_point(L1, "on", True)
+    hub.update_point(PRES, "occupied", True)
+    await asyncio.sleep(0.05)
+    hub.update_point(PRES, "occupied", False)
+    await asyncio.sleep(0.1)
+    hub.set_online(PRES, False)  # capteur débranché : on ne décide rien sur une valeur périmée
+    await asyncio.sleep(0.4)
+    assert on(hub, L1)
+
+
+async def test_arrival_at_night_in_the_dark_sets_evening_scene(home):
+    hub, _, clock = home
+    await asyncio.sleep(0.25)  # pièce vide depuis plus de 0,2 s
+    hub.update_point(PRES, "occupied", True)
+    await wait_for(lambda: on(hub, L2) and hub.devices[L2].points["brightness"].value == 30, timeout=2)
+    assert not on(hub, L1)
+    assert journal(hub, "bureau-arrivee")[-1]["ambiance"] == "soiree"
+
+
+async def test_arrival_by_day_sets_work_scene(home):
+    hub, _, clock = home
+    clock["now"] = DAY
+    await asyncio.sleep(0.25)
+    hub.update_point(PRES, "occupied", True)
+    await wait_for(lambda: on(hub, L1) and hub.devices[L1].points["brightness"].value == 100, timeout=2)
+    assert journal(hub, "bureau-arrivee")[-1]["ambiance"] == "travail"
+
+
+async def test_arrival_does_nothing_when_bright_or_light_already_on(home):
+    hub, drv, _ = home
+    hub.update_point(LUX, "illuminance", 300)  # plein jour dans la pièce
+    await asyncio.sleep(0.25)
+    hub.update_point(PRES, "occupied", True)
+    await asyncio.sleep(0.2)
+    assert not on(hub, L1) and not on(hub, L2)
+    assert "pas sous 40" in journal(hub, "bureau-arrivee")[-1]["resultat"]
+    # sombre, mais une lampe déjà réglée à la main : on n'y touche pas
+    hub.update_point(LUX, "illuminance", 5)
+    hub.update_point(L1, "on", True)
+    hub.update_point(PRES, "occupied", False)
+    await asyncio.sleep(0.25)
+    hub.update_point(PRES, "occupied", True)
+    await asyncio.sleep(0.2)
+    assert not on(hub, L2) and "déjà allumée" in journal(hub, "bureau-arrivee")[-1]["resultat"]
+
+
+async def test_brief_flicker_is_not_an_arrival(home):
+    hub, _, _ = home
+    hub.update_point(PRES, "occupied", True)  # au démarrage : on ne sait pas depuis quand la pièce était vide
+    await asyncio.sleep(0.15)
+    assert not on(hub, L1) and not on(hub, L2)
+    hub.update_point(PRES, "occupied", False)
+    await asyncio.sleep(0.05)  # le radar hésite 50 ms
+    hub.update_point(PRES, "occupied", True)
+    await asyncio.sleep(0.2)
+    assert not on(hub, L1) and not on(hub, L2)
+
+
+def test_bad_rules_are_ignored_not_guessed():
+    rules = load_automations([
+        {"id": "Majuscules", "when": {"device": PRES, "key": "occupied", "is": False}, "do": {"room_off": "Bureau"}},
+        {"id": "sans-do", "when": {"device": PRES, "key": "occupied", "is": False}},
+        {"id": "deux-actions", "when": {"device": PRES, "key": "occupied", "is": False},
+         "do": {"room_off": "Bureau", "scene": "x"}},
+        {"id": "trop-long", "when": {"device": PRES, "key": "occupied", "is": False, "for_min": 99999},
+         "do": {"room_off": "Bureau"}},
+        {"id": "condition-floue", "when": {"device": PRES, "key": "occupied", "is": True},
+         "only_if": [{"sombre": True}], "do": {"room_off": "Bureau"}},
+        {"id": "ok", "when": {"device": PRES, "key": "occupied", "is": False, "for_min": 5}, "do": {"room_off": "Bureau"}},
+    ])
+    assert list(rules) == ["ok"] and rules["ok"].for_s == 300
+
+
+def test_night_follows_the_sun():
+    assert is_night(NIGHT, PARIS) and not is_night(DAY, PARIS)
+    tokyo = {"lat": 35.7, "lon": 139.7}  # loin de Greenwich : le jour local n'est pas le jour UTC
+    assert not is_night(datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc), tokyo)   # midi à Tokyo
+    assert is_night(datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc), tokyo)       # 22 h à Tokyo
+    june_21h = datetime(2026, 6, 21, 19, 30, tzinfo=timezone.utc)  # 21 h 30 à Paris : le soleil n'est pas couché
+    assert not is_night(june_21h, PARIS)
+
+
+async def test_action_outside_the_sensor_room_is_refused(tmp_path, monkeypatch):
+    """Une ambiance mal écrite qui touche la chambre d'enfant : refusée en entier, journalisée."""
+    hub = Hub(tmp_path, GuardPolicy.from_config({"protected_rooms": ["Chambre enfant"]}))
+    drv = FakeDriver()
+    drv.hub = hub
+    hub.add_driver(drv)
+    hub.scenes = load_scenes(SCENES)
+    hub.automations = AutomationEngine(hub, load_automations([
+        {"id": "deborde", "when": {"device": PRES, "key": "occupied", "is": True}, "do": {"scene": "mal-ecrite"}}]))
+    await hub.start()
+    try:
+        await wait_for(lambda: len(hub.devices) == 6)
+        hub.update_point(PRES, "occupied", True)
+        await wait_for(lambda: journal(hub, "deborde"), timeout=2)
+        assert "refusé" in journal(hub, "deborde")[-1]["resultat"]
+        assert not on(hub, CHILD) and not on(hub, L1) and drv.orders == []
+    finally:
+        await hub.stop()
+
+
+async def test_restart_with_room_already_empty_still_turns_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(automations_mod, "MIN_OFF_S", 0)
+    hub = Hub(tmp_path, GuardPolicy.from_config({}))
+    drv = FakeDriver()
+    drv.hub = hub
+    hub.add_driver(drv)
+    hub.automations = AutomationEngine(hub, load_automations(RULES[:1]))
+    await hub.start()
+    try:
+        await wait_for(lambda: len(hub.devices) == 6)
+        hub.update_point(L1, "on", True)  # pièce vide dès le démarrage, lampe restée allumée
+        await wait_for(lambda: not on(hub, L1), timeout=2)
+    finally:
+        await hub.stop()
+
+
+def test_room_off_needs_a_real_delay():
+    rules = load_automations([{"id": "trop-vite", "when": {"device": PRES, "key": "occupied", "is": False, "for_s": 5},
+                               "do": {"room_off": "Bureau"}}])
+    assert rules == {}
+
+
+async def test_stopping_the_house_stops_an_action_in_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(automations_mod, "MIN_OFF_S", 0)
+    hub = Hub(tmp_path, GuardPolicy.from_config({}))
+    drv = FakeDriver()
+    drv.hub = hub
+    gate = asyncio.Event()
+    real = drv.command
+
+    async def slow(device, key, value):  # un ordre qui traîne (appareil lent)
+        await gate.wait()
+        await real(device, key, value)
+    drv.command = slow
+    hub.add_driver(drv)
+    hub.automations = AutomationEngine(hub, load_automations(RULES[:1]))
+    await hub.start()
+    await wait_for(lambda: len(hub.devices) == 6)
+    hub.update_point(L1, "on", True)
+    await wait_for(lambda: hub.automations._acting, timeout=2)  # extinction lancée, bloquée sur l'ordre
+    await hub.stop()
+    await asyncio.sleep(0.05)
+    assert not hub.automations._acting and not hub.automations._timers
+    gate.set()
+    await asyncio.sleep(0.05)
+    assert on(hub, L1)  # rien n'est parti après l'arrêt

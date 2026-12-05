@@ -98,6 +98,7 @@ class Hub:
         self._labels: dict[str, dict[str, Any]] = self._load_labels()
         self._tasks: list[asyncio.Task] = []
         self.driver_status: dict[str, dict[str, Any]] = {}
+        self.automations = None  # AutomationEngine (maison.core.automations), lancé avec les pilotes
 
     # ---------- étiquettes (nom, pièce, masqué) ----------
 
@@ -328,6 +329,8 @@ class Hub:
     async def start(self) -> None:
         for drv in self.drivers.values():
             self._tasks.append(asyncio.create_task(self._supervise(drv), name=f"driver:{drv.id}"))
+        if self.automations is not None and self.automations.automations:
+            self._tasks.append(asyncio.create_task(self.automations.run(), name="automatismes"))
 
     async def stop(self) -> None:
         for t in self._tasks:
