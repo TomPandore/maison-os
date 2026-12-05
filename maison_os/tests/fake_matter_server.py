@@ -98,7 +98,7 @@ class FakeMatterServer:
                         continue
                     await ws.send_json({"message_id": mid, "result": None})
                     await self._apply(args)
-                elif cmd in ("set_wifi_credentials", "remove_wifi_credentials", "parse_onboarding_payload",
+                elif cmd in ("set_wifi_credentials", "remove_wifi_credentials", "get_all_credentials", "parse_onboarding_payload",
                              "commission_with_code", "commission_on_network"):
                     await self._commissioning(ws, mid, cmd, req.get("args") or {})
                 else:
@@ -112,6 +112,8 @@ class FakeMatterServer:
         if cmd == "set_wifi_credentials":
             self.wifi[cred_id] = (a["ssid"], a["credentials"])
             await ws.send_json({"message_id": mid, "result": {}})
+        elif cmd == "get_all_credentials":
+            await ws.send_json({"message_id": mid, "result": {"wifi": [{"id": k, "ssid": v[0]} for k, v in self.wifi.items()]}})
         elif cmd == "remove_wifi_credentials":
             self.wifi.pop(cred_id, None)
             await ws.send_json({"message_id": mid, "result": {}})

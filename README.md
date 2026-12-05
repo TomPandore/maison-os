@@ -77,7 +77,9 @@ Outils : `house_overview`, `get_device`, `set_device`, `pending_approvals`,
 | `GET /api/import/homeassistant` | propositions de noms et pièces lues dans HA (rien n'est appliqué) |
 | `POST /api/import/homeassistant` `{device_ids, pin}` | applique les propositions cochées |
 | `GET /api/appareils/ajout` | peut-on ajouter un appareil Matter (Bluetooth du Matter Server, pièces) |
-| `POST /api/appareils/ajout` `{code, mode: neuf\|partage, ssid?, password?, pin}` | appaire un appareil Matter (202 + `job`) ; le mot de passe Wi-Fi n'est gardé par le Matter Server que le temps de l'ajout |
+| `POST /api/appareils/ajout` `{code, mode: neuf\|partage, ssid?, password?, remember?, pin?}` | appaire un appareil Matter (202 + `job`) ; téléphone associé ou code. Le Wi-Fi est retenu par le Matter Server (sauf `remember: false`) |
+| `POST /api/appareils/ajout/{job}/nom` `{device_id, name, room}` | nom et pièce d'un appareil de cet ajout (15 min) |
+| `POST /api/appareils/wifi/oublier` | oublie le Wi-Fi retenu |
 | `GET /api/appareils/ajout/{job}` | progression : `en_cours`, `fait` (+ appareils), `erreur` |
 | `GET /api/events` | flux en direct (SSE) |
 

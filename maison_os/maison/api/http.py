@@ -14,6 +14,7 @@ import contextlib
 import ipaddress
 import json
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,7 @@ async def _json(request: Request) -> dict[str, Any]:
 
 MAX_IMPORT_IDS = 200
 MAX_ADD_JOBS = 5
+NAME_WINDOW_S = 15 * 60  # nom et pièce : seulement dans le quart d'heure qui suit l'ajout
 ADD_STEPS = {"attente": "Préparation…", "wifi": "Envoi du Wi-Fi au Matter Server…",
              "recherche": "Recherche et appairage de l'appareil (jusqu'à 2 min)…", "fait": "Appareil ajouté"}
 
@@ -326,22 +328,38 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
         m = _matter()
         reason = ("pas de pilote Matter" if m is None else "Matter en lecture seule" if m.read_only
                   else "Matter Server injoignable" if not m.connected else "")
+        ssid = await m.saved_wifi() if m is not None and m.connected else None
+        paired = people.who(request.headers.get("x-maison-cle")) is not None
         return JSONResponse({"available": not reason, "reason": reason, "bluetooth": bool(m and m.bluetooth_enabled),
+                             "wifi_saved": (ssid if paired else bool(ssid)) or None,  # le nom : téléphones associés seulement
                              "busy": any(j["state"] == "en_cours" for j in add_jobs.values()), "rooms": hub.rooms()})
 
+    def _person(request: Request, data: dict[str, Any]) -> str | None:
+        """Qui ajoute : un téléphone associé (une personne de la maison, sans retaper le code),
+        ou le code de la maison. None = refusé."""
+        profile = people.who(request.headers.get("x-maison-cle"))
+        if profile is not None:
+            return f"{profile.name}@{_caller(request)}"
+        if pins.check(data.get("pin"), _caller(request)):
+            return f"personne@{_caller(request)}"
+        return None
+
     async def add_start(request: Request) -> Response:
-        """Appaire un appareil Matter. Une personne, avec le code de la maison.
-        Le mot de passe Wi-Fi passe au Matter Server le temps de l'ajout : jamais écrit, ni journalisé."""
+        """Appaire un appareil Matter. Une personne : téléphone associé, ou code de la maison.
+        Le mot de passe Wi-Fi va au Matter Server (retenu sur le Pi, ou effacé après si `remember` est
+        faux) : Maison ne l'écrit ni ne le journalise."""
         try:
             data = await _json(request)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        if not pins.check(data.get("pin"), _caller(request)):
-            return JSONResponse({"error": "code de la maison requis"}, status_code=403)
+        actor = _person(request, data)
+        if actor is None:
+            return JSONResponse({"error": "code de la maison requis (ou un téléphone associé)"}, status_code=403)
         m = _matter()
         if m is None:
             return JSONResponse({"error": "pas de pilote Matter"}, status_code=503)
         network_only = data.get("mode") == "partage"
+        remember = data.get("remember") is not False
         ssid = str(data.get("ssid") or "")[:32]
         password = str(data.get("password") or "")[:64]
         try:
@@ -350,7 +368,6 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
             return JSONResponse({"error": str(e)}, status_code=400)
         if any(j["state"] == "en_cours" for j in add_jobs.values()):
             return JSONResponse({"error": "un ajout est déjà en cours"}, status_code=409)
-        actor = f"personne@{_caller(request)}"
         job_id = secrets.token_urlsafe(9)
         job: dict[str, Any] = {"state": "en_cours", "step": "attente", "message": ADD_STEPS["attente"], "devices": [], "node_id": None}
         while len(add_jobs) >= MAX_ADD_JOBS:
@@ -363,7 +380,7 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
         async def run(password: str) -> None:
             try:
                 res = await m.add_device(code, ssid=ssid or None, password=password or None,
-                                         network_only=network_only, on_step=on_step)
+                                         network_only=network_only, remember=remember, on_step=on_step)
             except (MatterError, asyncio.TimeoutError) as e:
                 msg = str(e) or "le Matter Server n'a pas répondu à temps"
                 if password:
@@ -378,7 +395,7 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
                 raise
             finally:
                 password = ""  # noqa: F841 — on ne garde rien
-            job.update(state="fait", step="fait", message=ADD_STEPS["fait"], node_id=res["node_id"],
+            job.update(state="fait", step="fait", message=ADD_STEPS["fait"], node_id=res["node_id"], done_at=time.monotonic(),
                        devices=[hub.devices[i].to_json() for i in res["device_ids"] if i in hub.devices])
             hub.journal.write("appareil_ajoute", actor=actor, origin="ui", result="fait", node=res["node_id"],
                               devices=res["device_ids"][:10], mode="partage" if network_only else "neuf")
@@ -387,11 +404,58 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
         password = ""
         return JSONResponse({"job": job_id, "message": job["message"]}, status_code=202)
 
+    async def forget_wifi(request: Request) -> Response:
+        """Oublie le Wi-Fi retenu sur le Pi (box changée…). Téléphone associé ou code de la maison."""
+        try:
+            data = await _json(request)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        actor = _person(request, data)
+        if actor is None:
+            return JSONResponse({"error": "code de la maison requis (ou un téléphone associé)"}, status_code=403)
+        m = _matter()
+        if m is None or not m.connected:
+            return JSONResponse({"error": "Matter Server injoignable"}, status_code=503)
+        try:
+            await m.forget_wifi()
+        except MatterError as e:
+            return JSONResponse({"error": str(e)}, status_code=502)
+        hub.journal.write("wifi_oublie", actor=actor[:64], origin="ui")
+        return JSONResponse({"ok": True})
+
     async def add_status(request: Request) -> Response:
         job = add_jobs.get(request.path_params["job_id"])
         if job is None:
             return JSONResponse({"error": "ajout inconnu"}, status_code=404)
-        return JSONResponse({k: v for k, v in job.items() if k != "task"})
+        return JSONResponse({k: v for k, v in job.items() if k not in ("task", "done_at")})
+
+    async def add_name(request: Request) -> Response:
+        """Nom et pièce d'un appareil QUE CET AJOUT vient de créer (téléphone associé ou code).
+        Un profil ne peut pas le ranger dans une pièce qui lui est fermée."""
+        job = add_jobs.get(request.path_params["job_id"])
+        if job is None or job["state"] != "fait" or time.monotonic() - job.get("done_at", 0) > NAME_WINDOW_S:
+            return JSONResponse({"error": "ajout inconnu ou trop ancien"}, status_code=404)
+        try:
+            data = await _json(request)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        actor = _person(request, data)
+        if actor is None:
+            return JSONResponse({"error": "code de la maison requis (ou un téléphone associé)"}, status_code=403)
+        dev_id = str(data.get("device_id") or "")
+        if dev_id not in {d["id"] for d in job["devices"]}:
+            return JSONResponse({"error": "pas un appareil de cet ajout"}, status_code=403)
+        room = str(data.get("room") or "")[:64]
+        profile = people.who(request.headers.get("x-maison-cle"))
+        current = hub.devices[dev_id].effective_room if dev_id in hub.devices else None
+        for r in (room, current):  # ni vers une pièce fermée, ni depuis une pièce fermée
+            if profile and r and not profile.may_use(r):
+                return JSONResponse({"error": f"{r} : réservé, pas pour ce profil"}, status_code=403)
+        try:
+            dev = hub.set_label(dev_id, actor=actor[:64], origin=Origin.UI, name=str(data.get("name") or "")[:64] or None, room=room)
+        except CommandError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse(dev.to_json())
 
     async def index(request: Request) -> Response:
         return HTMLResponse(STATUS_PAGE.replace("{{house}}", house_name))
@@ -416,7 +480,9 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
         Route("/api/import/homeassistant", ha_import_apply, methods=["POST"]),
         Route("/api/appareils/ajout", add_info),
         Route("/api/appareils/ajout", add_start, methods=["POST"]),
+        Route("/api/appareils/wifi/oublier", forget_wifi, methods=["POST"]),
         Route("/api/appareils/ajout/{job_id}", add_status),
+        Route("/api/appareils/ajout/{job_id}/nom", add_name, methods=["POST"]),
         Route("/api/events", events),
     ]
 

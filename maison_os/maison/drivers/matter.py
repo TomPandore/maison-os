@@ -14,7 +14,8 @@ Messages (schéma >= 11) :
 Ajouter un appareil (vérifié dans le code de matterjs-server 1.5.5,
 `packages/ws-controller/src/server/WebSocketControllerHandler.ts`) :
 - `set_wifi_credentials {ssid, credentials, id}` / `remove_wifi_credentials {id}` : le Wi-Fi
-  qu'un appareil neuf reçoit par Bluetooth. Le serveur ne s'en sert que si son Bluetooth est
+  qu'un appareil neuf reçoit par Bluetooth. `get_all_credentials` → `{wifi: [{id, ssid}]}`
+  (jamais le mot de passe). Le serveur ne s'en sert que si son Bluetooth est
   branché (`bluetooth_enabled` dans ses informations).
 - `parse_onboarding_payload {code}` : lit un code (QR « MT:… » ou code manuel).
 - `commission_with_code {code, network_only, wifi_credentials_id, discovery_timeout_s}` :
@@ -72,7 +73,8 @@ OPTIONS_EXECUTE_IF_OFF = {"optionsMask": 1, "optionsOverride": 1}
 
 # ajout d'un appareil
 DISC_SOFTAP, DISC_BLE, DISC_ON_NETWORK = 1, 2, 4  # bits « discovery_capabilities » d'un QR
-WIFI_CRED_ID = "maison-os"  # nos identifiants Wi-Fi chez le serveur, effacés après chaque ajout
+WIFI_CRED_ID = "maison-os"  # le Wi-Fi retenu sur le Pi (choix de Tomji, 05/12/2026) : tapé une seule fois
+WIFI_TEMP_ID = "maison-os-provisoire"  # « ne pas retenir » : effacé après l'ajout
 DISCOVERY_TIMEOUT_S = 120
 COMMISSION_TIMEOUT_S = 330
 QR_RE = re.compile(r"^MT:[0-9A-Z.\-]{19,}$")
@@ -552,10 +554,25 @@ class MatterDriver(Driver):
     async def remove_wifi_credentials(self, cred_id: str = WIFI_CRED_ID) -> None:
         await self._call("remove_wifi_credentials", {"id": cred_id})
 
-    async def _erase_wifi(self) -> bool:
-        """Efface NOTRE Wi-Fi provisoire du Matter Server ; ne lève jamais."""
+    async def saved_wifi(self) -> str | None:
+        """Le nom du Wi-Fi retenu sur le Pi (le mot de passe ne sort jamais du Matter Server)."""
         try:
-            await self.remove_wifi_credentials(WIFI_CRED_ID)
+            res = await self._call("get_all_credentials")
+        except Exception:  # noqa: BLE001
+            return None
+        for e in (res or {}).get("wifi") or []:
+            if isinstance(e, dict) and e.get("id") == WIFI_CRED_ID and e.get("ssid"):
+                return str(e["ssid"])
+        return None
+
+    async def forget_wifi(self) -> None:
+        """Oublie le Wi-Fi retenu (box changée, Pi donné…)."""
+        await self.remove_wifi_credentials(WIFI_CRED_ID)
+
+    async def _erase_wifi(self) -> bool:
+        """Efface le Wi-Fi PROVISOIRE (« ne pas retenir ») du Matter Server ; ne lève jamais."""
+        try:
+            await self.remove_wifi_credentials(WIFI_TEMP_ID)
             return True
         except Exception:  # noqa: BLE001 — serveur ancien, coupure : on réessaiera à la reconnexion
             return False
@@ -578,13 +595,15 @@ class MatterDriver(Driver):
         return await self._call("commission_on_network", args, timeout=COMMISSION_TIMEOUT_S)
 
     async def add_device(self, code: str, *, ssid: str | None = None, password: str | None = None,
-                         network_only: bool = False, on_step: Callable[[str], None] | None = None) -> dict[str, Any]:
+                         network_only: bool = False, remember: bool = True,
+                         on_step: Callable[[str], None] | None = None) -> dict[str, Any]:
         """Appaire un appareil dans NOTRE maison Matter et le fait apparaître dans Maison.
 
         - `network_only` : l'appareil est déjà sur le Wi-Fi (code de partage d'une autre appli).
         - sinon (appareil neuf), le Matter Server le trouve en Bluetooth et lui donne le Wi-Fi
-          (`ssid`, `password`). Le mot de passe n'est gardé par le serveur que le temps de l'ajout :
-          il est effacé juste après, réussite ou échec. Il n'est ni journalisé, ni écrit par Maison.
+          (`ssid`, `password`). `remember` : le Matter Server le garde (sur le Pi) pour les prochains
+          ajouts, qui n'ont plus besoin du mot de passe ; sinon il est effacé juste après, réussite ou
+          échec. Dans les deux cas Maison ne l'écrit ni ne le journalise.
         """
         step = on_step or (lambda _s: None)
         if self.read_only:
@@ -609,19 +628,20 @@ class MatterDriver(Driver):
                     raise MatterError("appareil neuf : il faut le Bluetooth du Matter Server (pas encore branché)")
             if not self.bluetooth_enabled:
                 network_only = True  # sans Bluetooth, seul le réseau est possible
-            if not network_only and not (ssid and password):
+            send_wifi = not network_only and bool(ssid and password)
+            if not network_only and not send_wifi and not await self.saved_wifi():
                 raise MatterError("appareil neuf : il faut le nom et le mot de passe du Wi-Fi")
             await self._erase_wifi()
-            cred_id = None
+            cred_id = None if network_only else WIFI_CRED_ID
             try:
-                if not network_only and ssid and password:
+                if send_wifi:
                     step("wifi")
-                    cred_id = WIFI_CRED_ID  # avant l'envoi : effacé même si la réponse se perd
-                    await self.set_wifi_credentials(ssid, password)
+                    cred_id = WIFI_CRED_ID if remember else WIFI_TEMP_ID  # avant l'envoi : effacé même si la réponse se perd
+                    await self.set_wifi_credentials(ssid, password, cred_id)
                 step("recherche")
                 node = await self.commission_with_code(code, network_only=network_only, wifi_credentials_id=cred_id)
             finally:
-                if cred_id and not await self._erase_wifi():
+                if cred_id == WIFI_TEMP_ID and not await self._erase_wifi():
                     log.warning("Wi-Fi provisoire pas encore effacé du Matter Server : il le sera à la reconnexion")
             step("fait")
             if isinstance(node, dict) and "node_id" in node:

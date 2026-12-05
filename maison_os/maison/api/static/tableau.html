@@ -182,6 +182,12 @@
   .seg2 button[aria-pressed="true"] { background: var(--seg-on); color: var(--text); box-shadow: 0 3px 8px rgba(0,0,0,.12); }
   .add-warn { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,159,10,.14); font-size: .85rem; }
   .add-hint { font-size: .78rem; color: var(--muted); margin-top: 6px; }
+  .add-saved { margin-top: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px;
+    border-radius: 12px; background: var(--bg2); font-size: .88rem; color: var(--text); }
+  .add-saved button { color: #0a84ff; font-weight: 600; font-size: .85rem; flex: none; }
+  .add-saved-b { display: flex; gap: 12px; flex: none; }
+  .dlg label.add-check { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; font-size: .85rem; font-weight: 500; color: var(--text); margin-top: 12px; }
+  .dlg .add-check input { width: 18px; height: 18px; flex: none; padding: 0; accent-color: #0a84ff; }
   .add-steps { list-style: none; margin: 18px 0 6px; display: grid; gap: 12px; }
   .add-steps li { display: flex; align-items: center; gap: 12px; color: var(--muted); font-weight: 600; }
   .add-steps li i { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 2px solid var(--track); display: grid; place-items: center;
@@ -328,13 +334,15 @@
         <button type="button" data-addmode="partage" aria-pressed="false">Déjà dans une autre appli</button>
       </div>
       <p class="add-hint" id="addModeHint"></p>
+      <p class="add-saved" id="addSaved" hidden><span>Wi-Fi <b id="addSavedName"></b> · retenu sur le Pi</span><span class="add-saved-b"><button type="button" id="addChange">Changer</button><button type="button" id="addForget">Oublier</button></span></p>
       <div id="addWifi">
         <label for="addSsid">Nom du Wi-Fi</label><input id="addSsid" autocomplete="off" maxlength="32" spellcheck="false">
         <label for="addPass">Mot de passe du Wi-Fi</label><input id="addPass" type="password" autocomplete="off" maxlength="64">
-        <p class="add-hint">Le Wi-Fi 2,4 GHz de la maison. Le mot de passe sert le temps de l'ajout, puis il est effacé : il n'est enregistré nulle part.</p>
+        <label class="add-check"><input type="checkbox" id="addRemember" checked> Le retenir sur le Pi (à taper une seule fois)</label>
+        <p class="add-hint" id="addWifiHint"></p>
       </div>
       <p class="add-warn" id="addWarn" hidden></p>
-      <label for="addPin">Code de la maison</label><input id="addPin" type="password" inputmode="numeric" autocomplete="off">
+      <div id="addPinBox"><label for="addPin">Code de la maison</label><input id="addPin" type="password" inputmode="numeric" autocomplete="off"></div>
       <div class="row2"><button type="button" class="no" data-addclose>Annuler</button><button class="go" id="addGo">Ajouter</button></div>
     </div>
     <div id="addStep2" hidden>
@@ -848,7 +856,7 @@ $("pairForm").addEventListener("submit", async (e) => {
 });
 
 /* ---------- ajouter un appareil (Matter) ---------- */
-const ADD = { mode: "neuf", info: null, job: null, poll: 0, t0: 0, stream: null, scanning: false, devs: [] };
+const ADD = { mode: "neuf", change: false, sentWifi: false, info: null, job: null, poll: 0, t0: 0, stream: null, scanning: false, devs: [] };
 const ADD_STEPS = [["wifi", "Wi-Fi envoyé au Matter Server"], ["recherche", "Recherche et appairage"], ["fait", "Ajouté à la maison"]];
 let jsqrLoading = null;
 function loadJsQR() {
@@ -904,8 +912,11 @@ $("addPhoto").addEventListener("change", async () => {
 });
 function codeOk(v) { v = v.trim(); return /^MT:[0-9A-Z.\-]{19,}$/i.test(v) || /^(\d{11}|\d{21})$/.test(v.replace(/[\s-]/g, "")); }
 function checkAdd() {
-  const neuf = ADD.mode === "neuf", info = ADD.info || {};
-  $("addWifi").hidden = !neuf;
+  const neuf = ADD.mode === "neuf", info = ADD.info || {}, saved = !!info.wifi_saved && !ADD.change;
+  $("addWifi").hidden = !neuf || saved;
+  $("addSaved").hidden = !neuf || !saved; $("addSavedName").textContent = typeof info.wifi_saved === "string" ? info.wifi_saved : "";
+  $("addWifiHint").textContent = $("addRemember").checked ? "Le Wi-Fi 2,4 GHz de la maison. Gardé seulement sur le Pi, par le Matter Server : jamais dans Maison, ni dans le journal."
+    : "Le Wi-Fi 2,4 GHz de la maison. Il sert le temps de l'ajout, puis il est effacé : enregistré nulle part.";
   $("addModeHint").textContent = neuf ? "Sorti de la boîte, ou remis à zéro : le Pi le trouve en Bluetooth et lui donne le Wi-Fi."
     : "Déjà installé dans une autre appli (Google Home, SmartThings…) : demande-lui un « code d'association » et tape-le ici.";
   let warn = "";
@@ -915,18 +926,27 @@ function checkAdd() {
   $("addWarn").textContent = warn; $("addWarn").hidden = !warn;
   const v = $("addCode").value;
   if (!/^MT:/i.test(v)) $("addCodeOk").textContent = v && codeOk(v) ? "Code complet ✓" : "";
-  $("addGo").disabled = !codeOk(v) || !$("addPin").value || (neuf && (!$("addSsid").value || !$("addPass").value)) || (ADD.info && (!info.available || info.busy));
+  const needPin = !S.me.person; $("addPinBox").hidden = !needPin;  // un téléphone associé = une personne : pas de code
+  $("addGo").disabled = !codeOk(v) || (needPin && !$("addPin").value) || (neuf && !saved && (!$("addSsid").value || !$("addPass").value)) || (ADD.info && (!info.available || info.busy));
 }
-["addCode", "addSsid", "addPass", "addPin"].forEach((id) => $(id).addEventListener("input", checkAdd));
+["addCode", "addSsid", "addPass", "addPin", "addRemember"].forEach((id) => $(id).addEventListener("input", checkAdd));
+$("addChange").addEventListener("click", () => { ADD.change = true; $("addSsid").value = typeof ADD.info.wifi_saved === "string" ? ADD.info.wifi_saved : ""; checkAdd(); $("addPass").focus(); });
+$("addForget").addEventListener("click", async () => {
+  const body = S.me.person ? {} : { pin: $("addPin").value };
+  if (!S.me.person && !body.pin) { toast("Tape d'abord le code de la maison"); $("addPin").focus(); return; }
+  const r = await api("/api/appareils/wifi/oublier", { method: "POST", headers: auth({ "content-type": "application/json" }), body: JSON.stringify(body) });
+  if (!r.ok) { toast((r.data && r.data.error) || "Refusé"); return; }
+  ADD.info.wifi_saved = null; ADD.change = false; $("addSsid").value = ""; checkAdd(); toast("Wi-Fi oublié");
+});
 document.querySelectorAll("[data-addmode]").forEach((b) => b.addEventListener("click", () => {
   ADD.mode = b.dataset.addmode; document.querySelectorAll("[data-addmode]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); checkAdd();
 }));
 function addShow(n) { [1, 2, 3].forEach((i) => { $("addStep" + i).hidden = i !== n; }); }
 $("addOpen").addEventListener("click", async () => {
-  addShow(1); $("addErr").hidden = true; $("addCodeOk").textContent = "";
+  addShow(1); ADD.change = false; $("addRemember").checked = true; $("addErr").hidden = true; $("addCodeOk").textContent = "";
   try { $("addSsid").value = $("addSsid").value || localStorage.getItem("maison-wifi") || ""; } catch (e) {}
   $("addDlg").showModal(); checkAdd();
-  const r = await api("/api/appareils/ajout"); ADD.info = r.ok ? r.data : { available: false, reason: "Maison injoignable", rooms: [] }; checkAdd();
+  const r = await api("/api/appareils/ajout", { headers: auth() }); ADD.info = r.ok ? r.data : { available: false, reason: "Maison injoignable", rooms: [] }; checkAdd();
 });
 function addClose() {
   stopCam(); clearInterval(ADD.poll); ADD.job = null; $("addDlg").close();
@@ -935,7 +955,7 @@ function addClose() {
 $("addDlg").addEventListener("click", (e) => { if (e.target.closest("[data-addclose]")) addClose(); });
 $("addDlg").addEventListener("cancel", (e) => { e.preventDefault(); addClose(); });  // l'ajout continue sur le Pi
 function paintSteps(step, failed) {
-  const list = ADD.mode === "neuf" ? ADD_STEPS : ADD_STEPS.slice(1);
+  const list = ADD.sentWifi ? ADD_STEPS : ADD_STEPS.slice(1);
   let cur = list.findIndex((x) => x[0] === step); if (cur < 0) cur = 0;
   $("addSteps").innerHTML = list.map(([, label], i) => {
     const cls = step === "fait" || i < cur ? "done" : i === cur ? (failed ? "fail" : "now") : "";
@@ -947,15 +967,17 @@ $("addForm").addEventListener("submit", async (e) => {
   checkAdd(); if ($("addGo").disabled) return;
   stopCam();
   try { if ($("addSsid").value) localStorage.setItem("maison-wifi", $("addSsid").value); } catch (e2) {}  // le nom du Wi-Fi seulement
-  const body = { code: $("addCode").value, mode: ADD.mode, pin: $("addPin").value };
-  if (ADD.mode === "neuf") { body.ssid = $("addSsid").value; body.password = $("addPass").value; }
+  const body = { code: $("addCode").value, mode: ADD.mode };
+  if (!S.me.person) body.pin = $("addPin").value;
+  ADD.sentWifi = ADD.mode === "neuf" && !$("addWifi").hidden;
+  if (ADD.sentWifi) { body.ssid = $("addSsid").value; body.password = $("addPass").value; body.remember = $("addRemember").checked; }
   $("addGo").disabled = true;
   const r = await api("/api/appareils/ajout", { method: "POST", headers: auth({ "content-type": "application/json" }), body: JSON.stringify(body) });
   body.password = "";
   if (!r.ok) { $("addGo").disabled = false; toast(r.status === 403 ? "Code de la maison incorrect" : (r.data && r.data.error) || "Refusé"); return; }
   $("addPass").value = "";
   ADD.job = r.data.job; ADD.t0 = Date.now(); addShow(2); $("addErr").hidden = true; $("addAgainRow").hidden = true;
-  paintSteps(ADD.mode === "neuf" ? "wifi" : "recherche");
+  paintSteps(ADD.sentWifi ? "wifi" : "recherche");
   clearInterval(ADD.poll); ADD.poll = setInterval(addPoll, 1000);
 });
 async function addPoll() {
@@ -984,20 +1006,23 @@ function addNaming(j) {
   $("addDone").textContent = ADD.devs.length > 1 ? `${ADD.devs.length} éléments ajoutés. Donne-leur un nom et une pièce.` : "Ajouté ! Donne-lui un nom et une pièce.";
   $("addDevs").innerHTML = ADD.devs.map((d, i) => `<div class="add-dev">
     <label for="addN${i}">Nom</label><input id="addN${i}" maxlength="64" value="${esc(d.name)}">
-    <label for="addR${i}">Pièce</label><select id="addR${i}"><option value="">Sans pièce</option>${rooms.map((r) => `<option>${esc(r)}</option>`).join("")}</select></div>`).join("");
+    <label for="addR${i}">Pièce</label><select id="addR${i}"><option value="">Sans pièce</option>${rooms.filter((r) => !S.me.deny_rooms.includes(r.trim().toLowerCase())).map((r) => `<option>${esc(r)}</option>`).join("")}</select></div>`).join("");
 }
 $("addSave").addEventListener("click", async () => {
   $("addSave").disabled = true; let bad = 0;
   for (const [i, d] of ADD.devs.entries()) {
-    const r = await api(`/api/labels/${encodeURIComponent(d.id)}`, { method: "PUT", headers: auth({ "content-type": "application/json" }),
-      body: JSON.stringify({ name: $("addN" + i).value.trim() || d.name, room: $("addR" + i).value, pin: $("addPin").value }) });
+    const r = await api(`/api/appareils/ajout/${encodeURIComponent(ADD.job)}/nom`, { method: "POST", headers: auth({ "content-type": "application/json" }),
+      body: JSON.stringify({ device_id: d.id, name: $("addN" + i).value.trim() || d.name, room: $("addR" + i).value, pin: $("addPin").value }) });
     if (!r.ok) bad++;
   }
   $("addSave").disabled = false;
-  if (bad) { toast("Pas enregistré : code de la maison ?"); return; }
+  if (bad) { toast("Pas enregistré"); return; }
   addClose(); toast("Appareil prêt ✓");
 });
-$("addAgain").addEventListener("click", () => { addShow(1); checkAdd(); $("addPass").focus(); });
+$("addAgain").addEventListener("click", async () => {
+  addShow(1); ADD.change = false; checkAdd();
+  const r = await api("/api/appareils/ajout", { headers: auth() }); if (r.ok) ADD.info = r.data; checkAdd();  // le Wi-Fi vient peut-être d'être retenu
+});
 
 /* ---------- démarrage ---------- */
 if ("serviceWorker" in navigator && isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
