@@ -82,6 +82,31 @@ async def test_failure_still_erases_wifi(tmp_path, server):
         await hub.stop()
 
 
+@pytest.mark.parametrize("raw, network_only, expected", [
+    # messages réels de matterjs-server 1.5.5 (journal du Pi, 05/12/2026)
+    ("Commission failed: discovery of node with discriminator 2 failed: No commissionable device was "
+     "discovered (code 1)", False, "appuie 5 s sur son bouton"),
+    ("Commission failed: discovery of node with discriminator 2 failed: No commissionable device was "
+     "discovered (code 1)", True, "code de partage a peut-être expiré"),
+    ("Commission failed: discovery of node with discriminator 2 failed: No device could be commissioned "
+     "(2 of 2 started attempt(s) failed, 2 discovered) (code 1)", False, "plus en mode appairage"),
+    ("Invalid pairing code: Invalid checksum (code 8)", False, "pas le numéro de série"),
+    ("Invalid pairing code: Invalid checksum (code 8)", True, "code de partage refusé"),
+    ("Commission failed: PASE session establishment failed (code 1)", False, "plus en mode appairage"),
+    ("Commission failed: timeout (code 1)", False, "^Commission failed: timeout"),  # inconnu : tel quel
+])
+async def test_commission_errors_say_what_to_do(tmp_path, server, raw, network_only, expected):
+    server.info["bluetooth_enabled"] = True
+    server.commission_error = raw.rsplit(" (code", 1)[0]
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        with pytest.raises(MatterError, match=expected):
+            await driver(hub).add_device("3497-011-2332" if not network_only else MANUAL,
+                                         ssid="MaBox", password=SECRET, network_only=network_only)
+    finally:
+        await hub.stop()
+
+
 async def test_new_device_needs_bluetooth(tmp_path, server):
     server.info["bluetooth_enabled"] = False
     hub = await make_hub(tmp_path, server, read_only=False)

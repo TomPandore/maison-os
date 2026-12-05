@@ -84,6 +84,26 @@ class MatterError(Exception):
     pass
 
 
+def explain_commission_error(msg: str, network_only: bool) -> str:
+    """Traduit l'erreur technique du Matter Server en une phrase qui dit quoi faire."""
+    low = msg.lower()
+    if ("invalid pairing code" in low or "invalid checksum" in low) and network_only:
+        return "code de partage refusé : vérifie-le, ou demandes-en un nouveau à l'autre appli"
+    if "invalid pairing code" in low or "invalid checksum" in low:
+        return "code refusé : prends le petit code à 11 chiffres sous le QR, pas le numéro de série (S/N)"
+    if "no commissionable device was discovered" in low:
+        if network_only:
+            return ("appareil introuvable sur le Wi-Fi : le code de partage a peut-être expiré, "
+                    "demandes-en un nouveau à l'autre appli")
+        return ("appareil introuvable : appuie 5 s sur son bouton jusqu'au clignotement d'appairage, "
+                "pose-le à moins de 2 m du Pi, vérifie que le code est le petit code sous le QR (pas le S/N), "
+                "puis Réessayer")
+    if "could be commissioned" in low or re.search(r"\bpase\b", low):
+        return ("l'appareil n'a pas accepté : il n'est plus en mode appairage, ou le code n'est pas le sien. "
+                "Remets-le en appairage (5 s sur le bouton) puis Réessayer")
+    return msg
+
+
 def _attr(node: dict[str, Any], ep: int, cluster: int, attr: int, default: Any = None) -> Any:
     return node.get("attributes", {}).get(f"{ep}/{cluster}/{attr}", default)
 
@@ -639,7 +659,10 @@ class MatterDriver(Driver):
                     cred_id = WIFI_CRED_ID if remember else WIFI_TEMP_ID  # avant l'envoi : effacé même si la réponse se perd
                     await self.set_wifi_credentials(ssid, password, cred_id)
                 step("recherche")
-                node = await self.commission_with_code(code, network_only=network_only, wifi_credentials_id=cred_id)
+                try:
+                    node = await self.commission_with_code(code, network_only=network_only, wifi_credentials_id=cred_id)
+                except MatterError as e:
+                    raise MatterError(explain_commission_error(str(e), network_only)) from e
             finally:
                 if cred_id == WIFI_TEMP_ID and not await self._erase_wifi():
                     log.warning("Wi-Fi provisoire pas encore effacé du Matter Server : il le sera à la reconnexion")
