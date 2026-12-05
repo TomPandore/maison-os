@@ -3,6 +3,7 @@
 Dans `maison.yaml` (écrit ou validé par une personne : origine `automation`) :
 
     location: {lat: 48.9, lon: 2.3}     # pour le coucher du soleil (0,1° suffit)
+    timezone: Europe/Paris              # pour les heures (between) ; sinon le fuseau du système
     automations:
       - id: bureau-vide
         name: Bureau vide → lumières éteintes
@@ -14,6 +15,7 @@ Dans `maison.yaml` (écrit ou validé par une personne : origine `automation`) :
         only_if:
           - {room_lights_off: Bureau}                             # ne touche pas une lumière déjà réglée
           - {device: matter:node7-2, key: illuminance, below: 40}  # seulement s'il fait sombre
+          - {between: ["09:00", "21:30"]}                         # heure de la maison (passe minuit si besoin)
         do: {scene_by_sun: {day: bureau-travail, night: bureau-soiree}}
 
 Déterministe, sans IA : le minuteur part quand le point prend la valeur voulue, s'annule dès
@@ -30,7 +32,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import tzinfo, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
 from astral import LocationInfo
@@ -76,9 +78,27 @@ class Automation:
                 "only_if": self.only_if, "do": self.do}
 
 
+def _hhmm(v: Any) -> int:
+    """« 21:30 » → minutes depuis minuit."""
+    if isinstance(v, int):  # YAML lit 21:30 sans guillemets comme un nombre (1290)
+        raise ValueError(f"heure {v!r} : mets-la entre guillemets, ex. \"21:30\"")
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(v).strip())
+    if not m:
+        raise ValueError(f"heure invalide : {v!r} (attendu HH:MM)")
+    return int(m[1]) * 60 + int(m[2])
+
+
 def _load_condition(c: Any) -> dict[str, Any]:
     if not isinstance(c, dict):
         raise ValueError("condition : objet attendu")
+    if "between" in c:
+        b = c["between"]
+        if not isinstance(b, (list, tuple)) or len(b) != 2:
+            raise ValueError("between : deux heures attendues, ex. [\"09:00\", \"21:30\"]")
+        start, end = _hhmm(b[0]), _hhmm(b[1])
+        if start == end:
+            raise ValueError("between : début et fin identiques")
+        return {"between": [start, end]}
     if "room_lights_off" in c:
         return {"room_lights_off": str(c["room_lights_off"]).strip()}
     if "device" in c and "key" in c and ("below" in c or "above" in c):
@@ -145,11 +165,13 @@ class AutomationEngine:
     def __init__(self, hub: Hub, automations: dict[str, Automation], *,
                  location: dict[str, float] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 tz: tzinfo | None = None):
         self.hub = hub
         self.automations = automations
         self.location = location
         self._clock, self._now = clock, now
+        self.tz = tz  # fuseau de la maison (`timezone:` du maison.yaml) ; None : celui du système
         self._timers: dict[str, asyncio.Task] = {}
         self._acting: dict[str, asyncio.Task] = {}  # actions en cours (protégées d'un retour, pas de l'arrêt)
         self._fired: set[str] = set()  # déjà déclenché pendant ce passage dans l'état
@@ -168,7 +190,14 @@ class AutomationEngine:
 
     def _conditions_ok(self, a: Automation) -> tuple[bool, str]:
         for c in a.only_if:
-            if "room_lights_off" in c:
+            if "between" in c:
+                start, end = c["between"]
+                t = self._now().astimezone(self.tz)  # heure de la maison, changement d'heure compris
+                m = t.hour * 60 + t.minute
+                ok = start <= m < end if start < end else (m >= start or m < end)
+                if not ok:
+                    return False, f"hors des heures ({start // 60}:{start % 60:02d}–{end // 60}:{end % 60:02d})"
+            elif "room_lights_off" in c:
                 lights = room_off(self.hub, c["room_lights_off"], lights_only=True)
                 if lights is None:
                     return False, f"aucune lumière dans {c['room_lights_off']}"

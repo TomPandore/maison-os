@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
+import yaml
 
 from maison.core import automations as automations_mod
 from maison.core.automations import AutomationEngine, is_night, load_automations
@@ -280,3 +282,91 @@ async def test_stopping_the_house_stops_an_action_in_progress(tmp_path, monkeypa
     gate.set()
     await asyncio.sleep(0.05)
     assert on(hub, L1)  # rien n'est parti après l'arrêt
+
+
+def _auto_between(start, end):
+    return load_automations([{"id": "a", "when": {"device": PRES, "key": "occupied", "is": True},
+                              "only_if": [{"between": [start, end]}], "do": {"scene": "travail"}}])["a"]
+
+
+def test_no_auto_light_outside_the_hours():
+    """Tomji dort parfois dans le Bureau : pas d'allumage auto de 21 h 30 à 9 h (heure de la maison)."""
+    local = {"now": None}
+    eng = AutomationEngine(None, {}, now=lambda: local["now"])
+    day = _auto_between("09:00", "21:30")
+    for (h, m), ok in {(8, 59): False, (9, 0): True, (14, 0): True, (21, 29): True, (21, 30): False,
+                       (23, 0): False, (3, 0): False}.items():
+        local["now"] = datetime(2026, 12, 5, h, m).astimezone()  # heure locale, quel que soit le fuseau du test
+        assert eng._conditions_ok(day)[0] is ok, (h, m)
+    night = _auto_between("21:30", "09:00")  # une plage qui passe minuit
+    for (h, m), ok in {(23, 0): True, (3, 0): True, (12, 0): False, (21, 30): True, (9, 0): False}.items():
+        local["now"] = datetime(2026, 12, 5, h, m).astimezone()
+        assert eng._conditions_ok(night)[0] is ok, (h, m)
+    local["now"] = datetime(2026, 12, 5, 22, 0).astimezone()
+    assert "hors des heures (9:00–21:30)" in eng._conditions_ok(day)[1]
+
+
+def test_bad_hours_are_ignored():
+    base = {"when": {"device": PRES, "key": "occupied", "is": True}, "do": {"scene": "travail"}}
+    rules = load_automations([
+        {**base, "id": "h25", "only_if": [{"between": ["25:00", "09:00"]}]},
+        {**base, "id": "texte", "only_if": [{"between": ["21h30", "09:00"]}]},
+        {**base, "id": "une-seule", "only_if": [{"between": ["21:30"]}]},
+        {**base, "id": "pareil", "only_if": [{"between": ["09:00", "9:00"]}]},
+        {**base, "id": "ok", "only_if": [{"between": ["9:00", "21:30"]}]},
+    ])
+    assert list(rules) == ["ok"] and rules["ok"].only_if == [{"between": [540, 1290]}]
+
+
+def test_hours_written_without_quotes_are_refused_clearly(caplog):
+    """YAML lit 21:30 sans guillemets comme le nombre 1290 : on refuse en disant quoi faire."""
+    raw = yaml.safe_load('''
+- id: sans-guillemets
+  when: {device: x, key: occupied, is: true}
+  only_if: [{between: [09:00, 21:30]}]
+  do: {scene: travail}
+''')
+    assert load_automations(raw) == {}
+    assert "entre guillemets" in caplog.text
+
+
+def test_hours_follow_the_house_clock_not_utc():
+    """En production l'horloge donne de l'UTC : c'est l'heure de Paris qui compte, été comme hiver."""
+    paris = ZoneInfo("Europe/Paris")
+    utc = {"now": None}
+    eng = AutomationEngine(None, {}, now=lambda: utc["now"], tz=paris)
+    day = _auto_between("09:00", "21:30")
+    cases = {
+        datetime(2026, 7, 10, 19, 29, tzinfo=timezone.utc): True,   # 21 h 29 à Paris (été, UTC+2)
+        datetime(2026, 7, 10, 19, 30, tzinfo=timezone.utc): False,  # 21 h 30 à Paris
+        datetime(2026, 7, 10, 21, 0, tzinfo=timezone.utc): False,   # 23 h à Paris : il dort dans le Bureau
+        datetime(2026, 12, 5, 20, 29, tzinfo=timezone.utc): True,   # 21 h 29 à Paris (hiver, UTC+1)
+        datetime(2026, 12, 5, 20, 30, tzinfo=timezone.utc): False,
+        datetime(2026, 3, 29, 6, 59, tzinfo=timezone.utc): False,   # jour du passage à l'heure d'été : 8 h 59
+        datetime(2026, 3, 29, 7, 0, tzinfo=timezone.utc): True,     # 9 h
+        datetime(2026, 10, 25, 7, 59, tzinfo=timezone.utc): False,  # jour du retour à l'heure d'hiver : 8 h 59
+        datetime(2026, 10, 25, 8, 0, tzinfo=timezone.utc): True,    # 9 h
+    }
+    for t, ok in cases.items():
+        utc["now"] = t
+        assert eng._conditions_ok(day)[0] is ok, t
+
+
+def test_house_timezone_is_wired_and_a_typo_guesses_nothing(tmp_path, caplog):
+    from maison.app import build_hub
+    from maison.config import Config
+    rules = [{"id": "jour", "when": {"device": PRES, "key": "occupied", "is": True},
+              "only_if": [{"between": ["09:00", "21:30"]}], "do": {"scene": "travail"}},
+             {"id": "vide", "when": {"device": PRES, "key": "occupied", "is": False, "for_min": 5},
+              "do": {"room_off": "Bureau"}}]
+    off = {"matter": {"enabled": False}, "tuya": {"enabled": False}, "esphome": {"enabled": False}}
+
+    def hub_with(**extra):
+        return build_hub(Config(tmp_path, {"automations": rules, "drivers": off, **extra})).automations
+
+    eng = hub_with(timezone="Europe/Paris")
+    assert eng.tz == ZoneInfo("Europe/Paris") and set(eng.automations) == {"jour", "vide"}
+    eng = hub_with()  # pas de fuseau écrit : celui du système
+    assert eng.tz is None and set(eng.automations) == {"jour", "vide"}
+    eng = hub_with(timezone="Europe/Pari")  # faute de frappe : les règles à heures sautent, les autres restent
+    assert set(eng.automations) == {"vide"} and "fuseau inconnu" in caplog.text

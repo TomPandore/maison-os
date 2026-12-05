@@ -6,6 +6,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
@@ -32,7 +33,14 @@ log = logging.getLogger("maison")
 def build_hub(cfg: Config) -> Hub:
     hub = Hub(cfg.data_dir, GuardPolicy.from_config(cfg.raw.get("guard", {})), rooms=cfg.raw.get("rooms", []))
     hub.scenes = load_scenes(cfg.raw.get("scenes"))
-    hub.automations = AutomationEngine(hub, load_automations(cfg.raw.get("automations")), location=_location(cfg))
+    autos = load_automations(cfg.raw.get("automations"))
+    try:
+        tz = _timezone(cfg)
+    except ValueError as e:  # fuseau mal écrit : les règles à heures sont ignorées, jamais devinées
+        log.warning("%s : automatismes à heures ignorés", e)
+        tz = None
+        autos = {k: a for k, a in autos.items() if not any("between" in c for c in a.only_if)}
+    hub.automations = AutomationEngine(hub, autos, location=_location(cfg), tz=tz)
     drivers = cfg.raw.get("drivers", {})
     m = drivers.get("matter") or {}
     if m.get("enabled", True):
@@ -64,6 +72,17 @@ def _location(cfg: Config) -> dict[str, float] | None:
     except (TypeError, KeyError, ValueError):
         return None
     return {"lat": lat, "lon": lon} if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+
+def _timezone(cfg: Config) -> ZoneInfo | None:
+    """Fuseau de la maison (`timezone: Europe/Paris`) ; absent : celui du système ; inconnu : ValueError."""
+    name = cfg.raw.get("timezone")
+    if not name:
+        return None
+    try:
+        return ZoneInfo(str(name))
+    except (ZoneInfoNotFoundError, ValueError) as e:
+        raise ValueError(f"fuseau inconnu {name!r} (ex. Europe/Paris)") from e
 
 
 def build_app(cfg: Config, hub: Hub | None = None) -> Starlette:

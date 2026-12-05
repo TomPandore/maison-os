@@ -1,6 +1,6 @@
 [project]
 name = "maison-os"
-version = "0.11.0"
+version = "0.11.1"
 description = "Domotique légère de la maison, pilotable par des agents (MCP), branchée sur les briques officielles (Matter Server…)"
 requires-python = ">=3.12"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
   "tinytuya>=1.13",
   "aioesphomeapi>=44",
   "astral>=3.2,<4",
+  "tzdata>=2024.1",  # fuseaux horaires même sur un système minimal (image docker slim)
 ]
 
 [project.optional-dependencies]
