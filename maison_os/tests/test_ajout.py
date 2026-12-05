@@ -1,0 +1,219 @@
+"""Ajouter un appareil Matter depuis Maison (sans passer par l'appli Home Assistant).
+
+Contre le faux Matter Server : il répond comme matterjs-server 1.5.5 à `set_wifi_credentials`,
+`remove_wifi_credentials`, `parse_onboarding_payload`, `commission_with_code` et
+`commission_on_network`, et rend un capteur de présence + lumière.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import pytest
+
+from maison.core.guard import GuardPolicy
+from maison.core.hub import Hub
+from maison.core.model import Origin
+from maison.drivers.matter import WIFI_CRED_ID, MatterDriver, MatterError
+
+from .test_api import PIN, stack  # noqa: F401 — fixture partagée
+from .test_matter import make_hub, server, wait_for  # noqa: F401
+
+QR = "MT:Y.K9042C00KA0648G00"
+MANUAL = "3497-011-2332"
+SECRET = "mdp-wifi-de-test-42"
+
+
+def driver(hub) -> MatterDriver:
+    return hub.drivers["matter"]
+
+
+def test_clean_code():
+    assert MatterDriver.clean_code(" mt:y.k9042c00ka0648g00 ") == QR
+    assert MatterDriver.clean_code(MANUAL) == "34970112332"
+    assert MatterDriver.clean_code("1234-5678-9012-3456-78901") == "123456789012345678901"  # code long (21 chiffres)
+    for bad in ("", "1234", "MT:", "abc-def", "MT:<script>"):
+        with pytest.raises(MatterError):
+            MatterDriver.clean_code(bad)
+
+
+async def test_new_device_by_bluetooth_wifi_erased_after(tmp_path, server):
+    server.info["bluetooth_enabled"] = True
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        steps: list[str] = []
+        res = await driver(hub).add_device(QR, ssid="MaBox", password=SECRET, on_step=steps.append)
+        # le Matter Server avait le Wi-Fi PENDANT l'appairage, sous notre identifiant…
+        assert server.wifi_seen == [(QR, "MaBox", SECRET)]
+        assert server.commissioned[0]["wifi_credentials_id"] == WIFI_CRED_ID
+        assert server.commissioned[0]["network_only"] is False
+        # … et ne l'a plus après
+        assert server.wifi == {}
+        assert steps == ["wifi", "recherche", "fait"]
+        assert res["node_id"] == 4
+        assert sorted(res["device_ids"]) == ["matter:node4-1", "matter:node4-2"]
+        pres, lux = hub.devices["matter:node4-1"], hub.devices["matter:node4-2"]
+        assert pres.kind == lux.kind == "sensor"
+        assert pres.points["occupied"].value is False
+        assert lux.points["illuminance"].value == 100  # 10^((20001-1)/10000)
+        assert all(not p.spec.access.writable for p in [*pres.points.values(), *lux.points.values()])
+        # mise à jour en direct
+        await server.set_attr(4, "1/1030/0", 1)
+        await wait_for(lambda: hub.devices["matter:node4-1"].points["occupied"].value is True)
+        # un capteur ne reçoit pas d'ordre
+        r = await hub.command("matter:node4-1", "occupied", True, origin=Origin.UI, actor="test")
+        assert r.status == "error"
+    finally:
+        await hub.stop()
+
+
+async def test_failure_still_erases_wifi(tmp_path, server):
+    server.info["bluetooth_enabled"] = True
+    server.commission_error = "Commission failed: device not found"
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        with pytest.raises(MatterError, match="device not found"):
+            await driver(hub).add_device(MANUAL, ssid="MaBox", password=SECRET)
+        assert server.wifi == {}
+        assert len(hub.devices) == 3
+    finally:
+        await hub.stop()
+
+
+async def test_new_device_needs_bluetooth(tmp_path, server):
+    server.info["bluetooth_enabled"] = False
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        with pytest.raises(MatterError, match="Bluetooth"):
+            await driver(hub).add_device(QR, ssid="MaBox", password=SECRET)
+        assert server.commissioned == [] and server.wifi_seen == []
+        # sans Bluetooth, un code manuel part en « réseau seulement », sans Wi-Fi envoyé
+        await driver(hub).add_device(MANUAL, ssid="MaBox", password=SECRET)
+        assert server.commissioned[0]["network_only"] is True and "wifi_credentials_id" not in server.commissioned[0]
+        assert server.wifi_seen == [("34970112332", "", None)]
+    finally:
+        await hub.stop()
+
+
+async def test_new_device_needs_wifi_password(tmp_path, server):
+    server.info["bluetooth_enabled"] = True
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        with pytest.raises(MatterError, match="mot de passe"):
+            await driver(hub).add_device(QR, ssid="MaBox", password="")
+        assert server.commissioned == []
+    finally:
+        await hub.stop()
+
+
+async def test_shared_code_and_on_network(tmp_path, server):
+    server.info["bluetooth_enabled"] = True
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        res = await driver(hub).add_device(MANUAL, network_only=True)
+        assert server.commissioned[0] == {"command": "commission_with_code", "code": "34970112332",
+                                          "network_only": True, "discovery_timeout_s": 120}
+        assert server.wifi_seen[0][2] is None and res["device_ids"]
+        node = await driver(hub).commission_on_network(20202021, filter_type=1, filter=10, ip_addr="fd00::1")
+        assert node["node_id"] == 5
+        assert server.commissioned[1] == {"command": "commission_on_network", "setup_pin_code": 20202021, "filter_type": 1,
+                                          "filter": 10, "ip_addr": "fd00::1", "discovery_timeout_s": 120}
+    finally:
+        await hub.stop()
+
+
+async def test_read_only_and_one_at_a_time(tmp_path, server):
+    hub = await make_hub(tmp_path, server, read_only=True)
+    try:
+        with pytest.raises(MatterError, match="lecture seule"):
+            await driver(hub).add_device(MANUAL, network_only=True)
+    finally:
+        await hub.stop()
+    hub = await make_hub(tmp_path, server, read_only=False)
+    server.commission_delay = 0.3
+    try:
+        first = asyncio.create_task(driver(hub).add_device(MANUAL, network_only=True))
+        await asyncio.sleep(0.05)
+        with pytest.raises(MatterError, match="déjà en cours"):
+            await driver(hub).add_device(MANUAL, network_only=True)
+        await first
+    finally:
+        await hub.stop()
+
+
+async def test_api_add_device_end_to_end(stack, caplog, tmp_path):  # noqa: F811
+    caplog.set_level(logging.DEBUG)
+    http, fake, hub = stack["http"], stack["fake"], stack["hub"]
+    fake.info["bluetooth_enabled"] = True
+    hub.drivers["matter"].server_info["bluetooth_enabled"] = True
+    info = (await http.get("/api/appareils/ajout")).json()
+    assert info["available"] and info["bluetooth"] and "Bureau" in info["rooms"]
+
+    body = {"code": QR, "mode": "neuf", "ssid": "MaBox", "password": SECRET}
+    assert (await http.post("/api/appareils/ajout", json=body)).status_code == 403  # sans le code
+    assert (await http.post("/api/appareils/ajout", json={**body, "pin": "000000"})).status_code == 403
+    assert (await http.post("/api/appareils/ajout", json={**body, "pin": PIN, "code": "12"})).status_code == 400
+    assert fake.commissioned == []
+
+    r = await http.post("/api/appareils/ajout", json={**body, "pin": PIN})
+    assert r.status_code == 202
+    job = r.json()["job"]
+    for _ in range(100):
+        st = (await http.get(f"/api/appareils/ajout/{job}")).json()
+        if st["state"] != "en_cours":
+            break
+        await asyncio.sleep(0.05)
+    assert st["state"] == "fait", st
+    assert st["node_id"] == 4 and {d["id"] for d in st["devices"]} == {"matter:node4-1", "matter:node4-2"}
+    assert fake.wifi == {}
+
+    # nom et pièce proposés ensuite, avec le même code
+    r = await http.put("/api/labels/matter:node4-1", json={"name": "Présence bureau", "room": "Bureau", "pin": PIN})
+    assert r.status_code == 200 and r.json()["room"] == "Bureau"
+
+    # rien du mot de passe ni du code de l'appareil nulle part : journal, fichiers, logs
+    journal = (await http.get("/api/journal?limit=20")).json()
+    added = [e for e in journal if e.get("event", e.get("type")) == "appareil_ajoute" or "appareil_ajoute" in str(e)]
+    assert added and added[-1].get("result") == "fait"
+    dump = str(journal) + caplog.text + "".join(
+        p.read_text(errors="ignore") for p in stack["hub"].data_dir.rglob("*") if p.is_file())
+    assert SECRET not in dump and "MaBox" not in dump and QR not in dump
+
+    # échec propre, visible dans l'appli
+    fake.commission_error = "Commission failed: timeout"
+    r = await http.post("/api/appareils/ajout", json={"code": MANUAL, "mode": "partage", "pin": PIN})
+    job = r.json()["job"]
+    for _ in range(100):
+        st = (await http.get(f"/api/appareils/ajout/{job}")).json()
+        if st["state"] != "en_cours":
+            break
+        await asyncio.sleep(0.05)
+    assert st["state"] == "erreur" and "timeout" in st["message"]
+
+
+async def test_leftover_wifi_erased_on_connect(tmp_path, server):
+    server.wifi[WIFI_CRED_ID] = ("MaBox", SECRET)  # reste d'un ajout coupé net
+    server.wifi["default"] = ("Autre", "pas-a-nous")  # identifiants d'un autre client : on n'y touche pas
+    hub = await make_hub(tmp_path, server, read_only=False)
+    try:
+        await wait_for(lambda: WIFI_CRED_ID not in server.wifi)
+        assert "default" in server.wifi
+    finally:
+        await hub.stop()
+
+
+async def test_light_identity_unchanged_by_sensor_endpoint(tmp_path, server):
+    """Une lampe dont le nœud porte aussi un capteur garde son identité et son nom."""
+    attrs = server.nodes[1]["attributes"]
+    attrs.update({"2/29/0": [{"0": 263, "1": 1}], "2/1030/0": 1})
+    hub = Hub(tmp_path, GuardPolicy())
+    hub.add_driver(MatterDriver(url=server.url, read_only=False))
+    await hub.start()
+    try:
+        await wait_for(lambda: "matter:node1-2" in hub.devices)
+        assert hub.devices["matter:node1"].native_name == "LED P45 E14 470LM MYKO RGBW"
+        assert "matter:node1-1" not in hub.devices
+        assert hub.devices["matter:node1-2"].kind == "sensor" and hub.devices["matter:node1-2"].points["occupied"].value is True
+    finally:
+        await hub.stop()

@@ -146,7 +146,7 @@
   .pairbar[hidden] { display: none; }
   .pairbar button, .dlg .go { padding: 8px 14px; border-radius: 12px; background: #0a84ff; color: #fff; font-weight: 600; }
   .note { margin-top: 14px; font-size: .88rem; color: var(--muted); }
-  .dlg { border: 0; border-radius: 24px; padding: 22px; width: min(92vw, 380px); background: var(--bg1); color: var(--text);
+  .dlg { border: 0; border-radius: 24px; padding: 22px; width: min(92vw, 380px); background: var(--bg1); color: var(--text); margin: auto;
     box-shadow: 0 20px 60px rgba(0,0,0,.35); }
   .dlg::backdrop { background: rgba(0,0,0,.35); backdrop-filter: blur(4px); }
   .dlg h2 { font-size: 1.25rem; letter-spacing: -0.015em; }
@@ -155,6 +155,47 @@
   .dlg select, .dlg input { width: 100%; font: inherit; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--text); }
   .dlg .row2 { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
   .dlg .no { padding: 8px 14px; border-radius: 12px; color: var(--muted); font-weight: 600; }
+  .dlg .go:disabled { opacity: .45; }
+  /* ajouter un appareil */
+  .trow { display: flex; align-items: center; gap: 12px; }
+  .addbtn { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--seg);
+    color: var(--text); transition: transform .15s, background .2s; }
+  .addbtn svg { width: 20px; height: 20px; }
+  .addbtn:hover { background: var(--track); }
+  .addbtn:active { transform: scale(.92); }
+  .add-dlg { width: min(94vw, 420px); max-height: 92dvh; overflow-y: auto; }
+  .add-dlg [hidden] { display: none !important; }
+  .add-dlg[open] { animation: fxin .32s cubic-bezier(.2,.9,.3,1); }
+  .add-scan { margin-top: 16px; display: grid; gap: 10px; }
+  .add-scan .big { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 13px; border-radius: 14px;
+    background: #0a84ff; color: #fff; font-weight: 600; }
+  .add-scan .big svg { width: 20px; height: 20px; }
+  .add-video { position: relative; border-radius: 16px; overflow: hidden; background: #000; aspect-ratio: 1; }
+  .add-video video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .add-video::after { content: ""; position: absolute; inset: 18%; border: 3px solid rgba(255,255,255,.9); border-radius: 18px;
+    box-shadow: 0 0 0 999px rgba(0,0,0,.35); }
+  .add-or { text-align: center; font-size: .8rem; color: var(--muted); }
+  .add-code { letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+  .add-ok { margin-top: 8px; font-size: .85rem; font-weight: 600; color: var(--green); min-height: 1.2em; }
+  .seg2 { display: flex; padding: 3px; border-radius: 12px; background: var(--seg); margin-top: 6px; }
+  .seg2 button { flex: 1; padding: 8px 6px; border-radius: 9px; font-size: .84rem; font-weight: 600; color: var(--muted); }
+  .seg2 button[aria-pressed="true"] { background: var(--seg-on); color: var(--text); box-shadow: 0 3px 8px rgba(0,0,0,.12); }
+  .add-warn { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,159,10,.14); font-size: .85rem; }
+  .add-hint { font-size: .78rem; color: var(--muted); margin-top: 6px; }
+  .add-steps { list-style: none; margin: 18px 0 6px; display: grid; gap: 12px; }
+  .add-steps li { display: flex; align-items: center; gap: 12px; color: var(--muted); font-weight: 600; }
+  .add-steps li i { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 2px solid var(--track); display: grid; place-items: center;
+    font-style: normal; font-size: .75rem; }
+  .add-steps li.now { color: var(--text); }
+  .add-steps li.now i { border-color: #0a84ff; border-right-color: transparent; animation: spin .9s linear infinite; }
+  .add-steps li.done { color: var(--text); }
+  .add-steps li.done i { background: var(--green); border-color: var(--green); color: #fff; }
+  .add-steps li.fail i { background: #ff453a; border-color: #ff453a; color: #fff; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .add-err { margin-top: 12px; padding: 12px; border-radius: 12px; background: rgba(255,69,58,.12); font-size: .88rem; }
+  .add-dev { margin-top: 14px; padding: 12px; border-radius: 14px; background: var(--bg2); }
+  .add-dev label:first-child { margin-top: 0; }
+  @media (prefers-reduced-motion: reduce) { .add-dlg[open] { animation: none; } .add-steps li.now i { animation: none; border-right-color: #0a84ff; } }
 
   .switch { width: 51px; height: 31px; flex: none; border-radius: 99px; background: var(--track); position: relative; transition: background-color .25s; }
   .switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
@@ -224,7 +265,7 @@
 <body>
 <main>
   <header class="top">
-    <div><h1>{{house}}</h1>
+    <div><div class="trow"><h1>{{house}}</h1><button class="addbtn" id="addOpen" aria-label="Ajouter un appareil" title="Ajouter un appareil"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button></div>
     <p class="sub" id="sub" aria-live="polite">Connexion…</p>
     <div class="pairbar" id="pairbar" hidden><span>Ce téléphone peut regarder, pas commander.</span><button id="pairOpen">Associer ce téléphone</button></div></div>
     <div class="seg" id="floors" role="tablist" aria-label="Étages" hidden></div>
@@ -267,6 +308,50 @@
   </form>
 </dialog>
 
+<dialog class="dlg add-dlg" id="addDlg" aria-labelledby="addTitle">
+  <form id="addForm" novalidate>
+    <h2 id="addTitle">Ajouter un appareil</h2>
+    <div id="addStep1">
+      <p>Un appareil Matter : scanne son QR code, ou tape le code à 11 chiffres écrit dessous.</p>
+      <div class="add-scan">
+        <button type="button" class="big" id="addScan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/></svg><span>Scanner le QR code</span></button>
+        <input type="file" id="addPhoto" accept="image/*" capture="environment" hidden>
+        <div class="add-video" id="addVideo" hidden><video id="addCam" playsinline muted></video></div>
+        <div class="add-or">ou</div>
+      </div>
+      <label for="addCode">Code de l'appareil</label>
+      <input id="addCode" class="add-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="1234-567-8901">
+      <p class="add-ok" id="addCodeOk" aria-live="polite"></p>
+      <label>L'appareil est…</label>
+      <div class="seg2" role="group" aria-label="État de l'appareil">
+        <button type="button" data-addmode="neuf" aria-pressed="true">Neuf</button>
+        <button type="button" data-addmode="partage" aria-pressed="false">Déjà dans une autre appli</button>
+      </div>
+      <p class="add-hint" id="addModeHint"></p>
+      <div id="addWifi">
+        <label for="addSsid">Nom du Wi-Fi</label><input id="addSsid" autocomplete="off" maxlength="32" spellcheck="false">
+        <label for="addPass">Mot de passe du Wi-Fi</label><input id="addPass" type="password" autocomplete="off" maxlength="64">
+        <p class="add-hint">Le Wi-Fi 2,4 GHz de la maison. Le mot de passe sert le temps de l'ajout, puis il est effacé : il n'est enregistré nulle part.</p>
+      </div>
+      <p class="add-warn" id="addWarn" hidden></p>
+      <label for="addPin">Code de la maison</label><input id="addPin" type="password" inputmode="numeric" autocomplete="off">
+      <div class="row2"><button type="button" class="no" data-addclose>Annuler</button><button class="go" id="addGo">Ajouter</button></div>
+    </div>
+    <div id="addStep2" hidden>
+      <p>Garde l'appareil branché et près du Pi. Ça prend souvent une minute.</p>
+      <ol class="add-steps" id="addSteps"></ol>
+      <p class="add-hint" id="addTime" aria-live="off"></p>
+      <div class="add-err" id="addErr" hidden></div>
+      <div class="row2" id="addAgainRow" hidden><button type="button" class="no" data-addclose>Fermer</button><button type="button" class="go" id="addAgain">Réessayer</button></div>
+    </div>
+    <div id="addStep3" hidden>
+      <p id="addDone"></p>
+      <div id="addDevs"></div>
+      <div class="row2"><button type="button" class="no" data-addclose>Plus tard</button><button type="button" class="go" id="addSave">Enregistrer</button></div>
+    </div>
+  </form>
+</dialog>
+
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -298,6 +383,7 @@ const mayCommand = (d) => !unpaired() && !locked(d);
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const POWER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>';
 const ROCKET = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5c2.6 2 4 5 4 8.5v5H8v-5c0-3.5 1.4-6.5 4-8.5z"/><circle cx="12" cy="9.5" r="1.6"/><path d="M8 13l-2.5 2.5V19L8 17.5M16 13l2.5 2.5V19L16 17.5M10.5 19.5L12 22l1.5-2.5"/></svg>';
+const SENSOR = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>';
 const BULB = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>';
 const PRESETS = [
   { name: "Blanc chaud", ct: 2700 }, { name: "Blanc neutre", ct: 4000 }, { name: "Blanc froid", ct: 6500 },
@@ -317,6 +403,14 @@ const css = (rgb, a = 1) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
 const pv = (d, k) => (d && d.points && d.points[k] ? d.points[k].value : undefined);
 const can = (d, k) => !!(d && d.points && d.points[k] && d.points[k].access && d.points[k].access.includes("w"));
 const isLight = (d) => d.kind === "light" || d.kind === "switch";
+const isSensor = (d) => d.kind === "sensor";
+function sensorText(d) {
+  if (!d.online) return "Injoignable";
+  const parts = [], occ = pv(d, "occupied"), lx = pv(d, "illuminance");
+  if (occ !== undefined && occ !== null) parts.push(occ ? "Présence détectée" : "Personne");
+  if (typeof lx === "number") parts.push(`${lx} lx`);
+  return parts.join(" · ") || "Capteur";
+}
 const isOn = (d) => !!pv(d, "on") && d.online;
 function lampRgb(d) {
   const mode = pv(d, "color_mode"), c = hexRgb(pv(d, "color"));
@@ -481,7 +575,7 @@ function stateText(d) {
   const b = pv(d, "brightness"); return typeof b === "number" ? `Allumée · ${b} %` : "Allumée";
 }
 function renderRooms() {
-  const lights = [...S.devices.values()].filter(isLight);
+  const lights = [...S.devices.values()].filter((d) => isLight(d) || isSensor(d));
   if (!lights.length) { $("rooms").innerHTML = `<p class="empty">Aucune lumière pour l'instant.</p>`; return; }
   const order = (room) => {
     const lay = S.layout; if (!lay) return 0;
@@ -494,7 +588,8 @@ function renderRooms() {
     sc.map((x) => `<button data-scene="${esc(x.id)}" ${roomLocked(room) ? "disabled" : ""}>${esc(x.name)}</button>`).join("")}</div>` : ""; };
   const off = (room) => room ? `<button class="alloff" data-alloff="${esc(room)}" aria-label="Tout éteindre : ${esc(room)}">${POWER}<span>Tout éteindre</span></button>` : "";
   $("rooms").innerHTML = rooms.map((room) => `<div class="room" data-room="${esc(room)}"><div class="rh"><h3>${esc(room || "Sans pièce")}</h3>${off(room)}</div>${chips(room)}${
-    lights.filter((d) => (d.room || "") === room).sort((a, b) => a.name.localeCompare(b.name, "fr")).map((d) => { const op = cardOf(d) ? "data-fxopen" : "data-open"; return `<div class="dev" data-dev="${esc(d.id)}"><button class="ico${cardOf(d) ? " rkt" : ""}" ${op}="${esc(d.id)}" aria-label="Régler ${esc(d.name)}">${cardOf(d) ? ROCKET : BULB}</button>
+    lights.filter((d) => (d.room || "") === room).sort((a, b) => a.name.localeCompare(b.name, "fr")).map((d) => { if (isSensor(d)) return `<div class="dev sensor" data-dev="${esc(d.id)}"><span class="ico">${SENSOR}</span>
+        <span class="txt"><div class="n">${esc(d.name)}</div><div class="s"></div></span></div>`; const op = cardOf(d) ? "data-fxopen" : "data-open"; return `<div class="dev" data-dev="${esc(d.id)}"><button class="ico${cardOf(d) ? " rkt" : ""}" ${op}="${esc(d.id)}" aria-label="Régler ${esc(d.name)}">${cardOf(d) ? ROCKET : BULB}</button>
         <button class="txt" ${op}="${esc(d.id)}"><div class="n">${esc(d.name)}</div><div class="s"></div></button>
         <button class="switch" role="switch" data-toggle="${esc(d.id)}" aria-label="${esc(d.name)}"></button></div>`; }).join("")}</div>`).join("");
   lights.forEach((d) => { paintRow(d); paintFx(d); });
@@ -555,6 +650,7 @@ function paintOff() {
 }
 function paintRow(d) {
   const row = document.querySelector(`.dev[data-dev="${CSS.escape(d.id)}"]`); if (!row) return;
+  if (isSensor(d)) { row.classList.toggle("on", !!pv(d, "occupied") && d.online); row.style.setProperty("--c", "rgba(10,132,255,.55)"); row.querySelector(".s").textContent = sensorText(d); return; }
   const on = isOn(d), lk = locked(d); row.classList.toggle("on", on && !lk); row.classList.toggle("locked", lk); row.style.setProperty("--c", css(lampRgb(d)));
   row.querySelector(".s").textContent = lk ? `Réservé · ${stateText(d).toLowerCase()}` : stateText(d);
   const sw = row.querySelector(".switch"); sw.setAttribute("aria-checked", String(on)); sw.disabled = !d.online || !can(d, "on") || !mayCommand(d);
@@ -750,6 +846,158 @@ $("pairForm").addEventListener("submit", async (e) => {
   KEY = r.data.key; try { localStorage.setItem("maison-cle", KEY); } catch (e) { toast("Ce navigateur ne garde pas la clé"); }
   $("pairDlg").close(); await loadMe(); renderAll(); toast(`Associé à ${r.data.person}`);
 });
+
+/* ---------- ajouter un appareil (Matter) ---------- */
+const ADD = { mode: "neuf", info: null, job: null, poll: 0, t0: 0, stream: null, scanning: false, devs: [] };
+const ADD_STEPS = [["wifi", "Wi-Fi envoyé au Matter Server"], ["recherche", "Recherche et appairage"], ["fait", "Ajouté à la maison"]];
+let jsqrLoading = null;
+function loadJsQR() {
+  if (window.jsQR) return Promise.resolve();
+  return jsqrLoading || (jsqrLoading = new Promise((ok, ko) => { const sc = document.createElement("script"); sc.src = "/jsqr.js"; sc.onload = ok; sc.onerror = ko; document.head.append(sc); }));
+}
+async function readQR(src, w, h) {  // src : vidéo ou image ; rend le texte du QR, ou null
+  if ("BarcodeDetector" in window) {
+    try { const r = await new BarcodeDetector({ formats: ["qr_code"] }).detect(src); if (r.length) return r[0].rawValue; if (src instanceof HTMLVideoElement) return null; } catch (e) {}
+  }
+  await loadJsQR();
+  const k = Math.min(1, 1280 / Math.max(w, h)), c = document.createElement("canvas");
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, c.width, c.height);
+  const r = window.jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: "attemptBoth" });
+  return r ? r.data : null;
+}
+function gotCode(txt) {
+  txt = String(txt || "").trim();
+  if (!/^MT:/i.test(txt)) { toast("Ce n'est pas un QR code Matter"); return false; }
+  stopCam(); $("addCode").value = txt.toUpperCase(); $("addCodeOk").textContent = "QR code lu ✓"; checkAdd();
+  if (navigator.vibrate) navigator.vibrate(30);
+  (ADD.mode === "neuf" && !$("addPass").value ? $("addPass") : $("addPin")).focus();
+  return true;
+}
+function stopCam() {
+  ADD.scanning = false;
+  if (ADD.stream) { ADD.stream.getTracks().forEach((t) => t.stop()); ADD.stream = null; }
+  $("addVideo").hidden = true; $("addScan").querySelector("span").textContent = "Scanner le QR code";
+}
+async function startCam() {
+  // Caméra en direct seulement en HTTPS (règle des navigateurs) ; sinon on prend une photo.
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && isSecureContext)) { $("addPhoto").click(); return; }
+  try { ADD.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }); }
+  catch (e) { $("addPhoto").click(); return; }
+  const v = $("addCam"); v.srcObject = ADD.stream; $("addVideo").hidden = false; await v.play().catch(() => {});
+  $("addScan").querySelector("span").textContent = "Arrêter la caméra"; ADD.scanning = true;
+  const tick = async () => {
+    if (!ADD.scanning) return;
+    if (v.videoWidth) { const t = await readQR(v, v.videoWidth, v.videoHeight).catch(() => null); if (t && gotCode(t)) return; }
+    setTimeout(tick, 250);
+  };
+  tick();
+}
+$("addScan").addEventListener("click", () => (ADD.scanning ? stopCam() : startCam()));
+$("addPhoto").addEventListener("change", async () => {
+  const f = $("addPhoto").files[0]; $("addPhoto").value = ""; if (!f) return;
+  $("addCodeOk").textContent = "Lecture de la photo…";
+  try {
+    const img = await createImageBitmap(f), t = await readQR(img, img.width, img.height);
+    if (t) gotCode(t); else { $("addCodeOk").textContent = ""; toast("QR code pas trouvé : rapproche-toi, ou tape le code"); }
+  } catch (e) { $("addCodeOk").textContent = ""; toast("Photo illisible"); }
+});
+function codeOk(v) { v = v.trim(); return /^MT:[0-9A-Z.\-]{19,}$/i.test(v) || /^(\d{11}|\d{21})$/.test(v.replace(/[\s-]/g, "")); }
+function checkAdd() {
+  const neuf = ADD.mode === "neuf", info = ADD.info || {};
+  $("addWifi").hidden = !neuf;
+  $("addModeHint").textContent = neuf ? "Sorti de la boîte, ou remis à zéro : le Pi le trouve en Bluetooth et lui donne le Wi-Fi."
+    : "Déjà installé dans une autre appli (Google Home, SmartThings…) : demande-lui un « code d'association » et tape-le ici.";
+  let warn = "";
+  if (ADD.info && !info.available) warn = `Impossible pour l'instant : ${info.reason}.`;
+  else if (ADD.info && info.busy) warn = "Un ajout est déjà en cours.";
+  else if (neuf && ADD.info && !info.bluetooth) warn = "Le Bluetooth du Pi n'est pas encore branché : un appareil neuf ne sera pas trouvé. Les appareils déjà dans une autre appli marchent.";
+  $("addWarn").textContent = warn; $("addWarn").hidden = !warn;
+  const v = $("addCode").value;
+  if (!/^MT:/i.test(v)) $("addCodeOk").textContent = v && codeOk(v) ? "Code complet ✓" : "";
+  $("addGo").disabled = !codeOk(v) || !$("addPin").value || (neuf && (!$("addSsid").value || !$("addPass").value)) || (ADD.info && (!info.available || info.busy));
+}
+["addCode", "addSsid", "addPass", "addPin"].forEach((id) => $(id).addEventListener("input", checkAdd));
+document.querySelectorAll("[data-addmode]").forEach((b) => b.addEventListener("click", () => {
+  ADD.mode = b.dataset.addmode; document.querySelectorAll("[data-addmode]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); checkAdd();
+}));
+function addShow(n) { [1, 2, 3].forEach((i) => { $("addStep" + i).hidden = i !== n; }); }
+$("addOpen").addEventListener("click", async () => {
+  addShow(1); $("addErr").hidden = true; $("addCodeOk").textContent = "";
+  try { $("addSsid").value = $("addSsid").value || localStorage.getItem("maison-wifi") || ""; } catch (e) {}
+  $("addDlg").showModal(); checkAdd();
+  const r = await api("/api/appareils/ajout"); ADD.info = r.ok ? r.data : { available: false, reason: "Maison injoignable", rooms: [] }; checkAdd();
+});
+function addClose() {
+  stopCam(); clearInterval(ADD.poll); ADD.job = null; $("addDlg").close();
+  ["addPass", "addPin", "addCode"].forEach((id) => { $(id).value = ""; });  // rien ne reste dans la page
+}
+$("addDlg").addEventListener("click", (e) => { if (e.target.closest("[data-addclose]")) addClose(); });
+$("addDlg").addEventListener("cancel", (e) => { e.preventDefault(); addClose(); });  // l'ajout continue sur le Pi
+function paintSteps(step, failed) {
+  const list = ADD.mode === "neuf" ? ADD_STEPS : ADD_STEPS.slice(1);
+  let cur = list.findIndex((x) => x[0] === step); if (cur < 0) cur = 0;
+  $("addSteps").innerHTML = list.map(([, label], i) => {
+    const cls = step === "fait" || i < cur ? "done" : i === cur ? (failed ? "fail" : "now") : "";
+    return `<li class="${cls}"><i>${cls === "done" ? "✓" : cls === "fail" ? "!" : ""}</i>${label}</li>`;
+  }).join("");
+}
+$("addForm").addEventListener("submit", async (e) => {
+  e.preventDefault(); if ($("addStep1").hidden) return;  // Entrée sur l'écran du nom : pas un 2e ajout
+  checkAdd(); if ($("addGo").disabled) return;
+  stopCam();
+  try { if ($("addSsid").value) localStorage.setItem("maison-wifi", $("addSsid").value); } catch (e2) {}  // le nom du Wi-Fi seulement
+  const body = { code: $("addCode").value, mode: ADD.mode, pin: $("addPin").value };
+  if (ADD.mode === "neuf") { body.ssid = $("addSsid").value; body.password = $("addPass").value; }
+  $("addGo").disabled = true;
+  const r = await api("/api/appareils/ajout", { method: "POST", headers: auth({ "content-type": "application/json" }), body: JSON.stringify(body) });
+  body.password = "";
+  if (!r.ok) { $("addGo").disabled = false; toast(r.status === 403 ? "Code de la maison incorrect" : (r.data && r.data.error) || "Refusé"); return; }
+  $("addPass").value = "";
+  ADD.job = r.data.job; ADD.t0 = Date.now(); addShow(2); $("addErr").hidden = true; $("addAgainRow").hidden = true;
+  paintSteps(ADD.mode === "neuf" ? "wifi" : "recherche");
+  clearInterval(ADD.poll); ADD.poll = setInterval(addPoll, 1000);
+});
+async function addPoll() {
+  const s = Math.round((Date.now() - ADD.t0) / 1000), job = ADD.job;
+  $("addTime").textContent = `${s} s`;
+  const r = await api(`/api/appareils/ajout/${encodeURIComponent(job)}`);
+  if (!r.ok || job !== ADD.job || !$("addDlg").open || $("addStep2").hidden) return;  // réponse en retard : ignorée
+  const j = r.data;
+  if (j.state === "en_cours") { if (j.step !== "attente") paintSteps(j.step); return; }
+  clearInterval(ADD.poll);
+  if (j.state === "erreur") {
+    paintSteps(j.step, true);
+    $("addErr").textContent = "Pas ajouté : " + j.message; $("addErr").hidden = false; $("addAgainRow").hidden = false; return;
+  }
+  paintSteps("fait"); ADD.devs = j.devices || [];
+  setTimeout(() => { if (job === ADD.job && $("addDlg").open) addNaming(j); }, 600);
+}
+function addNaming(j) {
+  addShow(3);
+  const rooms = (ADD.info && ADD.info.rooms) || [];
+  if (!ADD.devs.length) {
+    $("addDone").textContent = `Ajouté au réseau Matter (nœud ${j.node_id}). Maison ne sait pas encore afficher ce type d'appareil.`;
+    $("addDevs").innerHTML = ""; $("addSave").hidden = true; return;
+  }
+  $("addSave").hidden = false;
+  $("addDone").textContent = ADD.devs.length > 1 ? `${ADD.devs.length} éléments ajoutés. Donne-leur un nom et une pièce.` : "Ajouté ! Donne-lui un nom et une pièce.";
+  $("addDevs").innerHTML = ADD.devs.map((d, i) => `<div class="add-dev">
+    <label for="addN${i}">Nom</label><input id="addN${i}" maxlength="64" value="${esc(d.name)}">
+    <label for="addR${i}">Pièce</label><select id="addR${i}"><option value="">Sans pièce</option>${rooms.map((r) => `<option>${esc(r)}</option>`).join("")}</select></div>`).join("");
+}
+$("addSave").addEventListener("click", async () => {
+  $("addSave").disabled = true; let bad = 0;
+  for (const [i, d] of ADD.devs.entries()) {
+    const r = await api(`/api/labels/${encodeURIComponent(d.id)}`, { method: "PUT", headers: auth({ "content-type": "application/json" }),
+      body: JSON.stringify({ name: $("addN" + i).value.trim() || d.name, room: $("addR" + i).value, pin: $("addPin").value }) });
+    if (!r.ok) bad++;
+  }
+  $("addSave").disabled = false;
+  if (bad) { toast("Pas enregistré : code de la maison ?"); return; }
+  addClose(); toast("Appareil prêt ✓");
+});
+$("addAgain").addEventListener("click", () => { addShow(1); checkAdd(); $("addPass").focus(); });
 
 /* ---------- démarrage ---------- */
 if ("serviceWorker" in navigator && isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});

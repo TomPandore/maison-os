@@ -1,6 +1,6 @@
 [project]
 name = "maison-os"
-version = "0.9.5"
+version = "0.10.0"
 description = "Domotique légère de la maison, pilotable par des agents (MCP), branchée sur les briques officielles (Matter Server…)"
 requires-python = ">=3.12"
 dependencies = [
@@ -28,4 +28,4 @@ build-backend = "setuptools.build_meta"
 include = ["maison*"]
 
 [tool.setuptools.package-data]
-"maison.api" = ["static/*.html", "static/*.png"]
+"maison.api" = ["static/*.html", "static/*.png", "static/*.js"]

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from ..config import PinGuard
 from ..core.hub import CommandError, Hub
 from ..core.model import Origin
 from ..core.scenes import room_off, run_scene
+from ..drivers.matter import MatterDriver, MatterError
 from ..integrations import homeassistant as ha
 from .people import People
 
@@ -81,6 +83,9 @@ async def _json(request: Request) -> dict[str, Any]:
 
 
 MAX_IMPORT_IDS = 200
+MAX_ADD_JOBS = 5
+ADD_STEPS = {"attente": "Préparation…", "wifi": "Envoi du Wi-Fi au Matter Server…",
+             "recherche": "Recherche et appairage de l'appareil (jusqu'à 2 min)…", "fait": "Appareil ajouté"}
 
 
 def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEFAULT_URL,
@@ -310,6 +315,84 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
                           label=str(data.get("label") or "")[:60])
         return JSONResponse({"key": key, "person": person})
 
+    # ---------- ajouter un appareil Matter ----------
+    add_jobs: dict[str, dict[str, Any]] = {}
+
+    def _matter() -> MatterDriver | None:
+        drv = hub.drivers.get("matter")
+        return drv if isinstance(drv, MatterDriver) else None
+
+    async def add_info(request: Request) -> Response:
+        m = _matter()
+        reason = ("pas de pilote Matter" if m is None else "Matter en lecture seule" if m.read_only
+                  else "Matter Server injoignable" if not m.connected else "")
+        return JSONResponse({"available": not reason, "reason": reason, "bluetooth": bool(m and m.bluetooth_enabled),
+                             "busy": any(j["state"] == "en_cours" for j in add_jobs.values()), "rooms": hub.rooms()})
+
+    async def add_start(request: Request) -> Response:
+        """Appaire un appareil Matter. Une personne, avec le code de la maison.
+        Le mot de passe Wi-Fi passe au Matter Server le temps de l'ajout : jamais écrit, ni journalisé."""
+        try:
+            data = await _json(request)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if not pins.check(data.get("pin"), _caller(request)):
+            return JSONResponse({"error": "code de la maison requis"}, status_code=403)
+        m = _matter()
+        if m is None:
+            return JSONResponse({"error": "pas de pilote Matter"}, status_code=503)
+        network_only = data.get("mode") == "partage"
+        ssid = str(data.get("ssid") or "")[:32]
+        password = str(data.get("password") or "")[:64]
+        try:
+            code = m.clean_code(str(data.get("code") or "")[:200])
+        except MatterError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        if any(j["state"] == "en_cours" for j in add_jobs.values()):
+            return JSONResponse({"error": "un ajout est déjà en cours"}, status_code=409)
+        actor = f"personne@{_caller(request)}"
+        job_id = secrets.token_urlsafe(9)
+        job: dict[str, Any] = {"state": "en_cours", "step": "attente", "message": ADD_STEPS["attente"], "devices": [], "node_id": None}
+        while len(add_jobs) >= MAX_ADD_JOBS:
+            add_jobs.pop(next(iter(add_jobs)))
+        add_jobs[job_id] = job
+
+        def on_step(step: str) -> None:
+            job["step"], job["message"] = step, ADD_STEPS.get(step, step)
+
+        async def run(password: str) -> None:
+            try:
+                res = await m.add_device(code, ssid=ssid or None, password=password or None,
+                                         network_only=network_only, on_step=on_step)
+            except (MatterError, asyncio.TimeoutError) as e:
+                msg = str(e) or "le Matter Server n'a pas répondu à temps"
+                if password:
+                    msg = msg.replace(password, "•••")
+                job.update(state="erreur", message=msg[:300])
+                hub.journal.write("appareil_ajoute", actor=actor, origin="ui", result="échec", error=msg[:200],
+                                  mode="partage" if network_only else "neuf")
+                return
+            except Exception:  # noqa: BLE001
+                job.update(state="erreur", message="erreur inattendue (voir le journal du service)")
+                hub.journal.write("appareil_ajoute", actor=actor, origin="ui", result="échec", error="erreur inattendue")
+                raise
+            finally:
+                password = ""  # noqa: F841 — on ne garde rien
+            job.update(state="fait", step="fait", message=ADD_STEPS["fait"], node_id=res["node_id"],
+                       devices=[hub.devices[i].to_json() for i in res["device_ids"] if i in hub.devices])
+            hub.journal.write("appareil_ajoute", actor=actor, origin="ui", result="fait", node=res["node_id"],
+                              devices=res["device_ids"][:10], mode="partage" if network_only else "neuf")
+
+        job["task"] = asyncio.create_task(run(password))
+        password = ""
+        return JSONResponse({"job": job_id, "message": job["message"]}, status_code=202)
+
+    async def add_status(request: Request) -> Response:
+        job = add_jobs.get(request.path_params["job_id"])
+        if job is None:
+            return JSONResponse({"error": "ajout inconnu"}, status_code=404)
+        return JSONResponse({k: v for k, v in job.items() if k != "task"})
+
     async def index(request: Request) -> Response:
         return HTMLResponse(STATUS_PAGE.replace("{{house}}", house_name))
 
@@ -331,6 +414,9 @@ def build_routes(hub: Hub, pins: PinGuard, house_name: str, ha_url: str = ha.DEF
         Route("/api/associer", pair, methods=["POST"]),
         Route("/api/import/homeassistant", ha_import_preview),
         Route("/api/import/homeassistant", ha_import_apply, methods=["POST"]),
+        Route("/api/appareils/ajout", add_info),
+        Route("/api/appareils/ajout", add_start, methods=["POST"]),
+        Route("/api/appareils/ajout/{job_id}", add_status),
         Route("/api/events", events),
     ]
 

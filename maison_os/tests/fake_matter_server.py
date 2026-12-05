@@ -27,6 +27,14 @@ class FakeMatterServer:
         self.info: dict[str, Any] = data["server_info"]
         self.nodes: dict[int, dict[str, Any]] = {n["node_id"]: copy.deepcopy(n) for n in data["nodes"]}
         self.fade_s = 0.0  # > 0 : la luminosité fond par étapes, comme une vraie ampoule
+        # appairage (comme matterjs-server 1.5.5)
+        self.info.setdefault("bluetooth_enabled", False)
+        self.wifi: dict[str, tuple[str, str]] = {}  # id → (ssid, mot de passe)
+        self.wifi_seen: list[tuple[str, str, str | None]] = []  # (code, ssid, mdp) au moment d'appairer
+        self.qr_caps = 2  # « discovery_capabilities » des QR : 2 = Bluetooth
+        self.commission_error: str | None = None  # simule un échec (code 1)
+        self.commission_delay = 0.0
+        self.commissioned: list[dict[str, Any]] = []
         self.commands: list[dict[str, Any]] = []
         self.clients: set[web.WebSocketResponse] = set()
         self.runner: web.AppRunner | None = None
@@ -90,11 +98,59 @@ class FakeMatterServer:
                         continue
                     await ws.send_json({"message_id": mid, "result": None})
                     await self._apply(args)
+                elif cmd in ("set_wifi_credentials", "remove_wifi_credentials", "parse_onboarding_payload",
+                             "commission_with_code", "commission_on_network"):
+                    await self._commissioning(ws, mid, cmd, req.get("args") or {})
                 else:
-                    await ws.send_json({"message_id": mid, "error_code": 1, "details": f"unknown command {cmd}"})
+                    await ws.send_json({"message_id": mid, "error_code": 9, "details": f"unknown command {cmd}"})
         finally:
             self.clients.discard(ws)
         return ws
+
+    async def _commissioning(self, ws: web.WebSocketResponse, mid: Any, cmd: str, a: dict[str, Any]) -> None:
+        cred_id = a.get("id") or "default"
+        if cmd == "set_wifi_credentials":
+            self.wifi[cred_id] = (a["ssid"], a["credentials"])
+            await ws.send_json({"message_id": mid, "result": {}})
+        elif cmd == "remove_wifi_credentials":
+            self.wifi.pop(cred_id, None)
+            await ws.send_json({"message_id": mid, "result": {}})
+        elif cmd == "parse_onboarding_payload":
+            code = a["code"]
+            res = ({"type": "qr", "payloads": [{"discovery_capabilities": self.qr_caps, "setup_pin_code": 20202021}]}
+                   if code.startswith("MT:") else {"type": "manual", "setup_pin_code": 20202021})
+            await ws.send_json({"message_id": mid, "result": res})
+        else:  # commission_with_code / commission_on_network
+            if cmd == "commission_with_code" and a.get("wifi_credentials_id") and a["wifi_credentials_id"] not in self.wifi:
+                await ws.send_json({"message_id": mid, "error_code": 8, "details": "Unknown wifi_credentials_id"})
+                return
+            entry = self.wifi.get(a.get("wifi_credentials_id") or "", ("", None))
+            self.wifi_seen.append((str(a.get("code") or a.get("setup_pin_code")), entry[0], entry[1]))
+            self.commissioned.append({"command": cmd, **{k: v for k, v in a.items()}})
+            if self.commission_delay:
+                await asyncio.sleep(self.commission_delay)
+            if self.commission_error:
+                await ws.send_json({"message_id": mid, "error_code": 1, "details": self.commission_error})
+                return
+            node = self.new_sensor_node()
+            await ws.send_json({"message_id": mid, "result": node})
+            await self.emit("node_added", node)
+
+    def new_sensor_node(self) -> dict[str, Any]:
+        """Un capteur de présence + lumière (deux endpoints), comme on en ajoute un."""
+        nid = max(self.nodes) + 1
+        node = {
+            "node_id": nid, "date_commissioned": "2026-12-05T10:00:00", "last_interview": "2026-12-05T10:00:00",
+            "interview_version": 6, "available": True, "is_bridge": False,
+            "attributes": {
+                "0/29/0": [{"0": 22, "1": 1}], "0/40/1": "Fabricant test", "0/40/3": "Capteur de présence test",
+                "0/40/5": "", "0/40/18": "TEST-UID-CAPTEUR",
+                "1/29/0": [{"0": 263, "1": 1}], "1/1030/0": 0, "1/1030/1": 4,
+                "2/29/0": [{"0": 262, "1": 1}], "2/1024/0": 20001,
+            },
+        }
+        self.nodes[nid] = node
+        return copy.deepcopy(node)
 
     async def _apply(self, a: dict[str, Any]) -> None:
         n, ep, cl, name, p = a["node_id"], a["endpoint_id"], a["cluster_id"], a["command_name"], a.get("payload") or {}

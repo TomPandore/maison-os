@@ -11,6 +11,19 @@ Messages (schéma >= 11) :
   `node_added`, `node_updated`, `node_removed`) ;
 - `device_command` → une commande de cluster sur un point de terminaison.
 
+Ajouter un appareil (vérifié dans le code de matterjs-server 1.5.5,
+`packages/ws-controller/src/server/WebSocketControllerHandler.ts`) :
+- `set_wifi_credentials {ssid, credentials, id}` / `remove_wifi_credentials {id}` : le Wi-Fi
+  qu'un appareil neuf reçoit par Bluetooth. Le serveur ne s'en sert que si son Bluetooth est
+  branché (`bluetooth_enabled` dans ses informations).
+- `parse_onboarding_payload {code}` : lit un code (QR « MT:… » ou code manuel).
+- `commission_with_code {code, network_only, wifi_credentials_id, discovery_timeout_s}` :
+  appaire, rend le nœud complet.
+- `commission_on_network {setup_pin_code, filter_type, filter, ip_addr, discovery_timeout_s}` :
+  appareil déjà sur le réseau (code de partage d'une autre appli).
+Le serveur n'envoie aucun événement de progression : on ne sait que « en cours » puis le
+résultat (ou l'erreur, code 1 = appairage raté).
+
 Attributs : chemin `"<endpoint>/<cluster>/<attribut>"`.
 """
 
@@ -20,7 +33,8 @@ import asyncio
 import colorsys
 import itertools
 import logging
-from typing import TYPE_CHECKING, Any
+import re
+from typing import TYPE_CHECKING, Any, Callable
 
 import aiohttp
 
@@ -41,6 +55,9 @@ DESCRIPTOR = 29
 ON_OFF = 6
 LEVEL = 8
 COLOR = 768
+ILLUMINANCE = 1024
+OCCUPANCY = 1030
+SENSOR_CLUSTERS = (OCCUPANCY, ILLUMINANCE)
 
 # types d'appareils Matter (Descriptor/DeviceTypeList)
 LIGHT_TYPES = {256, 257, 268, 269}  # on/off, variable, température, couleur étendue
@@ -52,6 +69,13 @@ FEAT_XY = 8
 FEAT_CT = 16
 COLOR_MODES = {0: "hs", 1: "xy", 2: "ct"}
 OPTIONS_EXECUTE_IF_OFF = {"optionsMask": 1, "optionsOverride": 1}
+
+# ajout d'un appareil
+DISC_SOFTAP, DISC_BLE, DISC_ON_NETWORK = 1, 2, 4  # bits « discovery_capabilities » d'un QR
+WIFI_CRED_ID = "maison-os"  # nos identifiants Wi-Fi chez le serveur, effacés après chaque ajout
+DISCOVERY_TIMEOUT_S = 120
+COMMISSION_TIMEOUT_S = 330
+QR_RE = re.compile(r"^MT:[0-9A-Z.\-]{19,}$")
 
 
 class MatterError(Exception):
@@ -174,6 +198,7 @@ class MatterDriver(Driver):
         self._pending: dict[str, asyncio.Future] = {}
         self._ids = itertools.count(1)
         self._hub: Hub | None = None
+        self._adding = asyncio.Lock()
 
     # ---------- connexion ----------
 
@@ -194,6 +219,7 @@ class MatterDriver(Driver):
                     nodes = await self._call("start_listening", timeout=60)
                     for node in nodes or []:
                         self._apply_node(node)
+                    await self._erase_wifi()  # un reste d'un ajout coupé net (connexion perdue)
                     await listener  # rend la main quand la connexion tombe
                 finally:
                     listener.cancel()
@@ -229,6 +255,9 @@ class MatterDriver(Driver):
                     else:
                         fut.set_result(data.get("result"))
             elif "event" in data:
+                if data["event"] == "server_info_updated" and isinstance(data.get("data"), dict):
+                    self.server_info.update(data["data"])
+                    continue
                 if data["event"] == "server_shutdown":
                     log.warning("le Matter Server s'arrête")
                     return
@@ -300,9 +329,13 @@ class MatterDriver(Driver):
         assert self._hub
         node_id = int(node["node_id"])
         self.nodes[node_id] = node
-        eps = _endpoints_with(node, ON_OFF)
+        light_eps = _endpoints_with(node, ON_OFF)
+        eps = sorted(set(light_eps).union(*(_endpoints_with(node, c) for c in SENSOR_CLUSTERS)))
         for ep in eps:
-            dev = self._build_device(node, ep, multi=len(eps) > 1)
+            # une lampe garde son identité d'avant (le nombre d'endpoints ON_OFF seul compte) ;
+            # un capteur à côté d'autre chose prend « -<endpoint> »
+            multi = len(light_eps) > 1 if ep in light_eps else len(eps) > 1
+            dev = self._build_device(node, ep, multi=multi)
             self._devices[(node_id, ep)] = dev.id
             self._hub.upsert_device(dev)
 
@@ -310,6 +343,10 @@ class MatterDriver(Driver):
         bridged = bool(node.get("is_bridge")) and _has_cluster(node, ep, BRIDGED_BASIC_INFO)
         info_ep, info_cl = (ep, BRIDGED_BASIC_INFO) if bridged else (0, BASIC_INFO)
         name = _attr(node, info_ep, info_cl, 5) or _attr(node, info_ep, info_cl, 3) or f"Matter {node['node_id']}"
+        if not _has_cluster(node, ep, ON_OFF):
+            if multi and not bridged:  # « Capteur · présence », « Capteur · lumière »
+                name = f"{name} · {'présence' if _has_cluster(node, ep, OCCUPANCY) else 'lumière'}"
+            return self._build_sensor(node, ep, multi, str(name), info_ep, info_cl)
         if multi and not bridged:
             name = f"{name} ({ep})"
         types = _device_types(node, ep)
@@ -351,8 +388,35 @@ class MatterDriver(Driver):
             dev.points[key].updated_ms = ts
         return dev
 
+    def _build_sensor(self, node: dict[str, Any], ep: int, multi: bool, name: str, info_ep: int, info_cl: int) -> Device:
+        """Un capteur (présence, lumière) : lecture seule, jamais d'ordre."""
+        specs = []
+        if _has_cluster(node, ep, OCCUPANCY):
+            specs.append(PointSpec("occupied", Kind.BOOL, Access.READ, label="Présence"))
+        if _has_cluster(node, ep, ILLUMINANCE):
+            specs.append(PointSpec("illuminance", Kind.INT, Access.READ, unit="lx", label="Lumière"))
+        dev = Device(
+            id=self._unique_id(node, ep, multi), driver=self.id, native_name=name[:64], kind="sensor",
+            manufacturer=_attr(node, info_ep, info_cl, 1), model=_attr(node, info_ep, info_cl, 3),
+            online=bool(node.get("available", True)), points={s.key: Point(s) for s in specs},
+        )
+        dev.native = {"node_id": int(node["node_id"]), "endpoint": ep}
+        ts = now_ms()
+        for key, value in self._values(node, ep, dev).items():
+            dev.points[key].value = value
+            dev.points[key].updated_ms = ts
+        return dev
+
     def _values(self, node: dict[str, Any], ep: int, dev: Device) -> dict[str, Any]:
         vals: dict[str, Any] = {}
+        if dev.kind == "sensor":
+            if "occupied" in dev.points:
+                occ = _attr(node, ep, OCCUPANCY, 0)
+                vals["occupied"] = bool(occ & 1) if isinstance(occ, int) else None
+            if "illuminance" in dev.points:
+                raw = _attr(node, ep, ILLUMINANCE, 0)
+                vals["illuminance"] = round(10 ** ((raw - 1) / 10000)) if isinstance(raw, int) and raw > 0 else (0 if raw == 0 else None)
+            return vals
         onoff = _attr(node, ep, ON_OFF, 0)
         vals["on"] = bool(onoff) if onoff is not None else None
         if "brightness" in dev.points:
@@ -454,3 +518,116 @@ class MatterDriver(Driver):
                 })
         else:
             raise MatterError(f"point « {key} » non pilotable")
+
+    # ---------- ajouter un appareil ----------
+
+    @property
+    def connected(self) -> bool:
+        return self._ws is not None and not self._ws.closed
+
+    @property
+    def bluetooth_enabled(self) -> bool:
+        return bool(self.server_info.get("bluetooth_enabled"))
+
+    @staticmethod
+    def clean_code(code: str) -> str:
+        """Code du QR (« MT:… ») ou code manuel (11 ou 21 chiffres, tirets et espaces ignorés)."""
+        code = (code or "").strip()
+        if code.upper().startswith("MT:"):
+            code = code.upper()
+            if not QR_RE.match(code):
+                raise MatterError("QR code Matter illisible")
+            return code
+        digits = re.sub(r"[\s\-]", "", code)
+        if not digits.isdigit() or len(digits) not in (11, 21):
+            raise MatterError("code Matter : 11 chiffres (ou le QR « MT:… »)")
+        return digits
+
+    async def parse_code(self, code: str) -> dict[str, Any]:
+        return await self._call("parse_onboarding_payload", {"code": code}) or {}
+
+    async def set_wifi_credentials(self, ssid: str, password: str, cred_id: str = WIFI_CRED_ID) -> None:
+        await self._call("set_wifi_credentials", {"ssid": ssid, "credentials": password, "id": cred_id})
+
+    async def remove_wifi_credentials(self, cred_id: str = WIFI_CRED_ID) -> None:
+        await self._call("remove_wifi_credentials", {"id": cred_id})
+
+    async def _erase_wifi(self) -> bool:
+        """Efface NOTRE Wi-Fi provisoire du Matter Server ; ne lève jamais."""
+        try:
+            await self.remove_wifi_credentials(WIFI_CRED_ID)
+            return True
+        except Exception:  # noqa: BLE001 — serveur ancien, coupure : on réessaiera à la reconnexion
+            return False
+
+    async def commission_with_code(self, code: str, *, network_only: bool, wifi_credentials_id: str | None = None,
+                                   discovery_timeout_s: int = DISCOVERY_TIMEOUT_S) -> dict[str, Any]:
+        args: dict[str, Any] = {"code": code, "network_only": network_only, "discovery_timeout_s": discovery_timeout_s}
+        if wifi_credentials_id:
+            args["wifi_credentials_id"] = wifi_credentials_id
+        return await self._call("commission_with_code", args, timeout=COMMISSION_TIMEOUT_S)
+
+    async def commission_on_network(self, setup_pin_code: int, *, filter_type: int = 0, filter: int | None = None,
+                                    ip_addr: str | None = None, discovery_timeout_s: int = DISCOVERY_TIMEOUT_S) -> dict[str, Any]:
+        args: dict[str, Any] = {"setup_pin_code": int(setup_pin_code), "filter_type": filter_type,
+                                "discovery_timeout_s": discovery_timeout_s}
+        if filter is not None:
+            args["filter"] = filter
+        if ip_addr:
+            args["ip_addr"] = ip_addr
+        return await self._call("commission_on_network", args, timeout=COMMISSION_TIMEOUT_S)
+
+    async def add_device(self, code: str, *, ssid: str | None = None, password: str | None = None,
+                         network_only: bool = False, on_step: Callable[[str], None] | None = None) -> dict[str, Any]:
+        """Appaire un appareil dans NOTRE maison Matter et le fait apparaître dans Maison.
+
+        - `network_only` : l'appareil est déjà sur le Wi-Fi (code de partage d'une autre appli).
+        - sinon (appareil neuf), le Matter Server le trouve en Bluetooth et lui donne le Wi-Fi
+          (`ssid`, `password`). Le mot de passe n'est gardé par le serveur que le temps de l'ajout :
+          il est effacé juste après, réussite ou échec. Il n'est ni journalisé, ni écrit par Maison.
+        """
+        step = on_step or (lambda _s: None)
+        if self.read_only:
+            raise MatterError("Matter est en lecture seule (read_only)")
+        if not self.connected:
+            raise MatterError("pas connecté au Matter Server")
+        code = self.clean_code(code)
+        if self._adding.locked():
+            raise MatterError("un ajout est déjà en cours")
+        async with self._adding:
+            if code.startswith("MT:") and not network_only:
+                try:
+                    info = await self.parse_code(code)
+                except MatterError:
+                    info = {}
+                caps = 0
+                for p in (info.get("payloads") or []):
+                    caps |= int(p.get("discovery_capabilities") or 0)
+                if caps and not caps & (DISC_BLE | DISC_ON_NETWORK):
+                    raise MatterError("cet appareil s'appaire par son propre Wi-Fi (SoftAP) : pas pris en charge")
+                if caps and not caps & DISC_ON_NETWORK and not self.bluetooth_enabled:
+                    raise MatterError("appareil neuf : il faut le Bluetooth du Matter Server (pas encore branché)")
+            if not self.bluetooth_enabled:
+                network_only = True  # sans Bluetooth, seul le réseau est possible
+            if not network_only and not (ssid and password):
+                raise MatterError("appareil neuf : il faut le nom et le mot de passe du Wi-Fi")
+            await self._erase_wifi()
+            cred_id = None
+            try:
+                if not network_only and ssid and password:
+                    step("wifi")
+                    cred_id = WIFI_CRED_ID  # avant l'envoi : effacé même si la réponse se perd
+                    await self.set_wifi_credentials(ssid, password)
+                step("recherche")
+                node = await self.commission_with_code(code, network_only=network_only, wifi_credentials_id=cred_id)
+            finally:
+                if cred_id and not await self._erase_wifi():
+                    log.warning("Wi-Fi provisoire pas encore effacé du Matter Server : il le sera à la reconnexion")
+            step("fait")
+            if isinstance(node, dict) and "node_id" in node:
+                self._apply_node(node)
+                node_id = int(node["node_id"])
+            else:
+                raise MatterError("réponse inattendue du Matter Server")
+            ids = [did for (nid, _ep), did in self._devices.items() if nid == node_id]
+            return {"node_id": node_id, "device_ids": ids}

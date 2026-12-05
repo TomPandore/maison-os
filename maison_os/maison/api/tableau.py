@@ -184,6 +184,11 @@ def build_tableau_routes(data_dir: Path, house_name: str) -> list[Route]:
         data = resources.files("maison.api").joinpath(f"static/icone-{size}.png").read_bytes()
         return Response(data, media_type="image/png", headers={"cache-control": "max-age=86400"})
 
+    async def jsqr(request: Request) -> Response:
+        """Lecteur de QR code (jsQR, Apache-2.0), chargé seulement si le navigateur n'en a pas."""
+        data = resources.files("maison.api").joinpath("static/jsqr.js").read_bytes()
+        return Response(data, media_type="text/javascript", headers={"cache-control": "max-age=86400"})
+
     async def service_worker(request: Request) -> Response:
         # Rien en cache sauf la page « hors ligne » : l'état de la maison vient toujours du Pi.
         js = (
@@ -202,6 +207,7 @@ def build_tableau_routes(data_dir: Path, house_name: str) -> list[Route]:
         Route("/sw.js", service_worker),
         Route("/manifest.webmanifest", manifest),
         Route("/icone-{size}.png", icon),
+        Route("/jsqr.js", jsqr),
         Route("/api/tableau", layout),
         Route("/tableau/media/{name}", media),
     ]
