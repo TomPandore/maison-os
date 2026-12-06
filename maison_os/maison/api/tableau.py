@@ -5,7 +5,8 @@ Les images de la maison et la position des lampes sont PRIVÉES : elles vivent d
 
     <données>/tableau/tableau.json
     {
-      "floors": [{"id": "rdc", "name": "Rez-de-chaussée", "image": "rdc.webp"}, …],
+      "floors": [{"id": "rdc", "name": "Rez-de-chaussée", "image": "rdc.webp",
+                  "rooms": ["Salon", "Salle à manger"]}, …],   # rooms : facultatif
       "lights": [
         {"device": "matter:…", "floor": "rdc", "x": 0.57, "y": 0.34,
          "glow": {"x": 0.58, "y": 0.41, "r": 0.2}},                        # halo rond
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ from starlette.routing import Route
 IMAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}\.(webp|png|jpg|jpeg)$")
 FLOOR_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 MAX_FLOORS = 8
+MAX_ROOMS = 30  # pièces par étage
 MAX_LIGHTS = 200
 
 
@@ -60,7 +63,7 @@ def validate_layout(raw: Any) -> dict[str, Any]:
     floors_raw = raw.get("floors")
     if not isinstance(floors_raw, list) or not 1 <= len(floors_raw) <= MAX_FLOORS:
         raise LayoutError(f"floors : 1 à {MAX_FLOORS} étages attendus")
-    floors, ids = [], set()
+    floors, ids, placed = [], set(), set()
     for i, f in enumerate(floors_raw):
         if not isinstance(f, dict):
             raise LayoutError(f"floors[{i}] : objet attendu")
@@ -71,7 +74,20 @@ def validate_layout(raw: Any) -> dict[str, Any]:
         if not IMAGE_NAME.match(image):
             raise LayoutError(f"floors[{i}].image : nom de fichier invalide")
         ids.add(fid)
-        floors.append({"id": fid, "name": _text(f.get("name"), f"floors[{i}].name", 40), "image": image})
+        floor = {"id": fid, "name": _text(f.get("name"), f"floors[{i}].name", 40), "image": image}
+        if "rooms" in f:  # les pièces de cet étage (la liste sous le plan ne montre qu'elles)
+            rr = f["rooms"]
+            if not isinstance(rr, list) or len(rr) > MAX_ROOMS:
+                raise LayoutError(f"floors[{i}].rooms : liste de {MAX_ROOMS} pièces au plus attendue")
+            floor["rooms"] = []
+            for j, r in enumerate(rr):
+                name = _text(r, f"floors[{i}].rooms[{j}]", 40)
+                key = " ".join(unicodedata.normalize("NFC", name).split()).lower()  # comme roomKey() de la page
+                if key in placed:
+                    raise LayoutError(f"floors[{i}].rooms : « {name} » en double (une pièce, un seul étage)")
+                placed.add(key)
+                floor["rooms"].append(name)
+        floors.append(floor)
 
     lights_raw = raw.get("lights", [])
     if not isinstance(lights_raw, list) or len(lights_raw) > MAX_LIGHTS:

@@ -33,6 +33,13 @@ def test_validate_keeps_only_known_fields_and_rounds_position():
     assert lay["cards"] == [{"device": "esphome:aa", "image": "fusee.png", "mask": "fusee-masque.png"}]
 
 
+def test_floor_rooms_are_kept():
+    lay = validate_layout({"floors": [
+        {"id": "rdc", "name": "Rez-de-chaussée", "image": "a.webp", "rooms": [" Salon ", "Salle à manger"]},
+        {"id": "etage", "name": "Étage", "image": "b.webp"}]})
+    assert lay["floors"][0]["rooms"] == ["Salon", "Salle à manger"] and "rooms" not in lay["floors"][1]
+
+
 @pytest.mark.parametrize("bad", [
     {"floors": []},
     {"floors": [{"id": "rdc", "name": "RDC", "image": "../secret.webp"}]},
@@ -44,6 +51,10 @@ def test_validate_keeps_only_known_fields_and_rounds_position():
     {"floors": [{"id": "rdc", "name": "<b>\x00</b>", "image": "a.webp"}]},
     {"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp"}], "sun": {"lat": 200, "lon": 0}},
     {"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp"}], "cards": [{"device": "x:1", "image": "../a.png", "mask": "m.png"}]},
+    {"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp", "rooms": "Salon"}]},
+    {"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp", "rooms": ["Salon", ""]}]},
+    {"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp", "rooms": ["Salon"]},
+                {"id": "etage", "name": "Étage", "image": "b.webp", "rooms": ["salon"]}]},  # une pièce, un seul étage
 ])
 def test_validate_rejects(bad):
     with pytest.raises(LayoutError):
@@ -88,3 +99,68 @@ async def test_broken_plan_is_reported(client):
     (data / "tableau" / "tableau.json").write_text('{"floors": []}', encoding="utf-8")
     r = await c.get("/api/tableau")
     assert r.status_code == 500 and "tableau.json" in r.json()["error"]
+
+
+def _rooms_of_floor_js(cases):
+    """Exécute la vraie fonction roomsOfFloor() de la page avec Node (test sauté sans Node)."""
+    import json as _json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node absent")
+    html = (Path(__file__).parents[1] / "maison/api/static/tableau.html").read_text()
+    start = html.index("const roomKey = ")
+    end = html.index("function renderRooms() {")
+    js = html[start:end] + f"console.log(JSON.stringify({_json.dumps(cases)}.map((c) => roomsOfFloor(c[0], c[1], c[2]))));"
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20, check=True)
+    return _json.loads(out.stdout)
+
+
+FLOORS = [{"id": "rdc", "name": "RDC", "image": "a.webp", "rooms": ["Pièce de vie"]},
+          {"id": "etage", "name": "Étage", "image": "b.webp", "rooms": ["Bureau", "Chambre Marley"]}]
+LIGHTS = [{"id": "m:3", "room": "Pièce de vie"}, {"id": "m:1", "room": "Bureau"}, {"id": "e:1", "room": "Chambre Marley"}]
+
+
+def test_listed_rooms_show_only_on_their_floor():
+    lay = {"floors": FLOORS, "lights": [{"device": "m:1", "floor": "rdc"}]}  # lampe du Bureau placée en bas par erreur
+    rdc, etage = _rooms_of_floor_js([[LIGHTS, lay, "rdc"], [LIGHTS, lay, "etage"]])
+    assert rdc == ["Pièce de vie"] and etage == ["Bureau", "Chambre Marley"]
+
+
+def test_room_names_match_whatever_the_case_spaces_or_accents():
+    lights = [{"id": "a", "room": " pièce  DE vie "}, {"id": "b", "room": "Pi\u00e8ce de vie"}, {"id": "c", "room": "Pie\u0300ce de vie"}]
+    lay = {"floors": FLOORS, "lights": []}
+    rdc, etage = _rooms_of_floor_js([[lights, lay, "rdc"], [lights, lay, "etage"]])
+    assert len(rdc) == 3 and etage == []  # casse, espaces, « è » composé ou décomposé (NFD)
+
+
+def test_unlisted_rooms_follow_their_placed_lights_else_everywhere():
+    lights = LIGHTS + [{"id": "m:8", "room": "Cuisine"}, {"id": "m:7", "room": "Cuisine"},
+                       {"id": "m:9", "room": "Grenier"}]
+    lay = {"floors": FLOORS, "lights": [{"device": "m:8", "floor": "rdc"}, {"device": "m:7", "floor": "etage"}]}
+    rdc, etage = _rooms_of_floor_js([[lights, lay, "rdc"], [lights, lay, "etage"]])
+    assert rdc == ["Cuisine", "Pièce de vie", "Grenier"]          # Cuisine : lampes sur les deux étages
+    assert etage == ["Cuisine", "Bureau", "Chambre Marley", "Grenier"]  # Grenier : aucun étage connu, partout
+
+
+def test_lights_without_room_are_always_last_and_everywhere():
+    lights = LIGHTS + [{"id": "m:6", "room": ""}, {"id": "m:9", "room": "Grenier"}]
+    lay = {"floors": FLOORS, "lights": [{"device": "m:6", "floor": "rdc"}]}  # même placée sur un plan
+    rdc, etage = _rooms_of_floor_js([[lights, lay, "rdc"], [lights, lay, "etage"]])
+    assert rdc == ["Pièce de vie", "Grenier", ""] and etage == ["Bureau", "Chambre Marley", "Grenier", ""]
+
+
+def test_empty_floor_single_floor_and_no_plan():
+    empty, one, none = _rooms_of_floor_js([
+        [[{"id": "m:1", "room": "Bureau"}], {"floors": FLOORS, "lights": []}, "rdc"],
+        [LIGHTS, {"floors": FLOORS[:1], "lights": []}, "rdc"],
+        [LIGHTS, None, None]])
+    assert empty == [] and len(one) == 3 and len(none) == 3
+
+
+def test_same_room_twice_in_a_floor_is_refused():
+    with pytest.raises(LayoutError, match="en double"):
+        validate_layout({"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp",
+                                     "rooms": ["Pièce de vie", "pièce  de vie"]}]})

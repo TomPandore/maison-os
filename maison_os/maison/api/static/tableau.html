@@ -387,7 +387,8 @@ function dropAim(id, key) { const a = AIM.get(id + "|" + key); if (a) { clearTim
 function keepAims(d) { for (const k of Object.keys(d.points || {})) if (AIM.has(d.id + "|" + k)) d.points[k].value = aimed(d.id, k, d.points[k].value); return d; }
 let KEY = null; try { KEY = localStorage.getItem("maison-cle"); } catch (e) {}
 const auth = (h = {}) => (KEY ? { ...h, "x-maison-cle": KEY } : h);
-const locked = (d) => !!S.me.person && S.me.deny_rooms.includes((d.room || "").trim().toLowerCase());
+const denied = (room) => S.me.deny_rooms.some((r) => roomKey(r) === roomKey(room));
+const locked = (d) => !!S.me.person && denied(d.room);
 const unpaired = () => S.me.require_pairing && !S.me.person;
 const mayCommand = (d) => !unpaired() && !locked(d);
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -584,16 +585,34 @@ function stateText(d) {
   if (!isOn(d)) return "Éteinte";
   const b = pv(d, "brightness"); return typeof b === "number" ? `Allumée · ${b} %` : "Allumée";
 }
+/* Pièces à montrer sous le plan pour un étage (fonction pure, testée dans tests/test_tableau.py).
+   Une pièce listée dans floors[].rooms ne va QUE là (la liste fait foi) ; sinon elle va aux étages où
+   ses lampes sont placées ; sans étage connu (ou sans pièce) : partout, pour que rien ne disparaisse. */
+const roomKey = (r) => (r || "").normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+function roomsOfFloor(lights, lay, floor) {
+  const all = [...new Set(lights.map((d) => d.room || ""))];
+  const floorsOf = (room) => {
+    if (!lay || !room) return new Set();
+    const listed = lay.floors.filter((f) => (f.rooms || []).some((r) => roomKey(r) === roomKey(room)));
+    if (listed.length) return new Set(listed.map((f) => f.id));
+    const ids = new Set(lights.filter((d) => (d.room || "") === room).map((d) => d.id));
+    return new Set(lay.lights.filter((li) => ids.has(li.device)).map((li) => li.floor));
+  };
+  const info = all.map((room) => {
+    const fs = floorsOf(room);
+    return { room, fs, order: lay ? Math.min(99, ...lay.floors.map((f, i) => fs.has(f.id) ? i : 99)) : 0 };
+  });
+  const byFloor = !!lay && lay.floors.length > 1;  // onglets d'étage : seulement l'étage choisi
+  return info.filter((x) => !byFloor || !x.fs.size || x.fs.has(floor))
+    .sort((a, b) => (!a.room) - (!b.room) || a.order - b.order || a.room.localeCompare(b.room, "fr"))  // « Sans pièce » en dernier
+    .map((x) => x.room);
+}
 function renderRooms() {
   const lights = [...S.devices.values()].filter((d) => isLight(d) || isSensor(d));
   if (!lights.length) { $("rooms").innerHTML = `<p class="empty">Aucune lumière pour l'instant.</p>`; return; }
-  const order = (room) => {
-    const lay = S.layout; if (!lay) return 0;
-    const ids = lights.filter((d) => (d.room || "") === room).map((d) => d.id);
-    const li = lay.lights.find((x) => ids.includes(x.device)); return li ? lay.floors.findIndex((f) => f.id === li.floor) : 99;
-  };
-  const rooms = [...new Set(lights.map((d) => d.room || ""))].sort((a, b) => order(a) - order(b) || (a || "~").localeCompare(b || "~", "fr"));
-  const roomLocked = (room) => unpaired() || (!!S.me.person && S.me.deny_rooms.includes((room || "").trim().toLowerCase()));
+  const rooms = roomsOfFloor(lights, S.layout, S.floor);
+  if (!rooms.length) { $("rooms").innerHTML = `<p class="empty">Aucune lumière à cet étage.</p>`; return; }
+  const roomLocked = (room) => unpaired() || (!!S.me.person && denied(room));
   const chips = (room) => { const sc = S.scenes.filter((x) => (x.room || "") === room); return sc.length ? `<div class="scenes">${
     sc.map((x) => `<button data-scene="${esc(x.id)}" ${roomLocked(room) ? "disabled" : ""}>${esc(x.name)}</button>`).join("")}</div>` : ""; };
   const off = (room) => room ? `<button class="alloff" data-alloff="${esc(room)}" aria-label="Tout éteindre : ${esc(room)}">${POWER}<span>Tout éteindre</span></button>` : "";
@@ -651,7 +670,7 @@ function paintFx(d) {
   el.querySelectorAll("[data-fxpress]").forEach((b) => { b.disabled = !ok; });
 }
 function paintOff() {
-  const lockedRoom = (room) => unpaired() || (!!S.me.person && S.me.deny_rooms.includes(room.trim().toLowerCase()));
+  const lockedRoom = (room) => unpaired() || (!!S.me.person && denied(room));
   document.querySelectorAll("[data-alloff]").forEach((b) => {
     const room = b.dataset.alloff;
     const anyOn = [...S.devices.values()].some((d) => isLight(d) && (d.room || "") === room && isOn(d));
@@ -719,10 +738,10 @@ function refreshSpots() { document.querySelectorAll(".spot").forEach((b) => b.st
 let sheetY = 0;
 const sheetEl = () => $("sheet");
 function setSheetY(y) { sheetY = y; sheetEl().style.transform = `translateY(${y}px)`; }
-function openSheet(id) {
+function openSheet(id, fromList = false) {
   const d = S.devices.get(id); if (!d) return;
   const li = S.layout && S.layout.lights.find((x) => x.device === id);
-  if (li && li.floor !== S.floor) { S.floor = li.floor; renderFloors(); renderStage(); }
+  if (li && li.floor !== S.floor && !fromList) { S.floor = li.floor; renderFloors(); renderStage(); renderRooms(); }  // depuis la liste : on reste sur l'onglet
   const wasOpen = !!S.sel; S.sel = id; $("hold").hidden = true; S.hold = null;
   const sh = sheetEl(); sh.hidden = false; renderSheet();
   document.querySelectorAll(".spot").forEach((b) => b.classList.toggle("sel", b.dataset.dev === id));
@@ -796,9 +815,9 @@ document.addEventListener("click", (e) => {
   if (sc) { runScene(sc.dataset.scene, sc); return; }
   const t = e.target.closest("[data-floor],[data-toggle],[data-open],.spot,[data-preset],#sToggle");
   if (!t) return;
-  if (t.dataset.floor) { S.floor = t.dataset.floor; closeSheet(); renderFloors(); renderStage(); return; }
+  if (t.dataset.floor) { S.floor = t.dataset.floor; closeSheet(); renderFloors(); renderStage(); renderRooms(); return; }
   if (t.dataset.toggle) { const d = S.devices.get(t.dataset.toggle); if (d) send(d.id, "on", !isOn(d)); return; }
-  if (t.dataset.open) { openSheet(t.dataset.open); return; }
+  if (t.dataset.open) { openSheet(t.dataset.open, true); return; }
   if (t.classList.contains("spot")) { if (S.sel === t.dataset.dev) closeSheet(); else openSheet(t.dataset.dev); return; }
   if (t.dataset.preset) { const p = PRESETS[+t.dataset.preset]; if (p.ct) send(S.sel, "color_temp", p.ct); else send(S.sel, "color", p.c); return; }
   if (t.id === "sToggle") { const d = S.devices.get(S.sel); if (d) send(d.id, "on", !isOn(d)); }
@@ -1050,7 +1069,7 @@ function addNaming(j) {
   $("addDone").textContent = ADD.devs.length > 1 ? `${ADD.devs.length} éléments ajoutés. Donne-leur un nom et une pièce.` : "Ajouté ! Donne-lui un nom et une pièce.";
   $("addDevs").innerHTML = ADD.devs.map((d, i) => `<div class="add-dev">
     <label for="addN${i}">Nom</label><input id="addN${i}" maxlength="64" value="${esc(d.name)}">
-    <label for="addR${i}">Pièce</label><select id="addR${i}"><option value="">Sans pièce</option>${rooms.filter((r) => !S.me.deny_rooms.includes(r.trim().toLowerCase())).map((r) => `<option>${esc(r)}</option>`).join("")}</select></div>`).join("");
+    <label for="addR${i}">Pièce</label><select id="addR${i}"><option value="">Sans pièce</option>${rooms.filter((r) => !denied(r)).map((r) => `<option>${esc(r)}</option>`).join("")}</select></div>`).join("");
 }
 $("addSave").addEventListener("click", async () => {
   $("addSave").disabled = true; let bad = 0;
