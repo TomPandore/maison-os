@@ -164,3 +164,55 @@ def test_same_room_twice_in_a_floor_is_refused():
     with pytest.raises(LayoutError, match="en double"):
         validate_layout({"floors": [{"id": "rdc", "name": "RDC", "image": "a.webp",
                                      "rooms": ["Pièce de vie", "pièce  de vie"]}]})
+
+
+def _fx_html_js(points):
+    """Construit la vraie fiche fusée (fxHtml) avec Node et renvoie son HTML."""
+    import json as _json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node absent")
+    html = (Path(__file__).parents[1] / "maison/api/static/tableau.html").read_text()
+    can = html[html.index("const can = "):].split("\n", 1)[0]
+    fx = html[html.index("const fxKey = "):html.index("function openFx(")]
+    stubs = "const esc = (s) => String(s); const FX_COLORS = {}; const FX_EFFECT = {};\n"
+    js = stubs + can + "\n" + fx + (
+        f"console.log(fxHtml({{id: 'esphome:x', name: 'Fusée', points: {_json.dumps(points)}}}, "
+        "{mask: 'm.png', image: 'i.png'}));")
+    return subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20, check=True).stdout
+
+
+def test_rocket_card_has_a_brightness_slider_when_brightness_is_writable():
+    html = _fx_html_js({"on": {"access": "rw"}, "brightness": {"access": "rw", "min": 0, "max": 100}})
+    assert 'type="range"' in html and 'data-fxnum="brightness"' in html
+
+
+def test_rocket_card_has_no_slider_without_brightness():
+    html = _fx_html_js({"on": {"access": "rw"}, "brightness": {"access": "r"}})
+    assert 'type="range"' not in html
+
+
+def test_rocket_slider_uses_the_point_max():
+    html = _fx_html_js({"on": {"access": "rw"}, "brightness": {"access": "rw", "min": 0, "max": 255}})
+    assert 'max="255"' in html and 'min="1"' in html
+
+
+def test_rocket_brightness_is_unknown_until_the_device_says_it():
+    """fxBright() : null tant que la valeur n'est pas un nombre (curseur grisé), sinon 1 à max."""
+    import json as _json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node absent")
+    html = (Path(__file__).parents[1] / "maison/api/static/tableau.html").read_text()
+    pv = html[html.index("const pv = "):].split("\n", 1)[0]
+    fb = html[html.index("function fxBright("):].split("\n", 1)[0]
+    cases = [None, "x", 0, 0.4, 37.6, 100]
+    js = pv + "\n" + fb + f"\nconsole.log(JSON.stringify({_json.dumps(cases)}.map((v) => fxBright({{points: {{brightness: {{value: v}}}}}}))));"
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=20, check=True)
+    assert _json.loads(out.stdout) == [None, None, 1, 1, 38, 100]

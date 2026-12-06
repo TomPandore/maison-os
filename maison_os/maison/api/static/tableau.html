@@ -126,6 +126,8 @@
   .fx button:active { transform: scale(.96); }
   .fx button:disabled, .fx select:disabled { opacity: .4; }
   .fx .switch { flex: none; }
+  .fx-range { width: 100%; height: 44px; accent-color: #fff; touch-action: none; }
+  .fx-range:disabled { opacity: .4; }
   .fxdlg { border: 0; padding: 0; background: none; width: min(94vw, 400px); max-height: 92dvh; overflow: visible; margin: auto; }
   .fxdlg::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(6px); }
   .fxdlg[open] { animation: fxin .32s cubic-bezier(.2,.9,.3,1); }
@@ -644,6 +646,7 @@ function fxHtml(d, card) {
   return `<div class="fx" data-fx="${esc(d.id)}"><button class="fx-close" data-fxclose aria-label="Fermer">✕</button>
     <div class="fx-top"><div class="rk" style="--m:url('/tableau/media/${esc(card.mask)}')"><div class="glow"></div><img src="/tableau/media/${esc(card.image)}" alt=""><div class="tint"></div><div class="lum"></div></div>
       <div><h4>${esc(d.name)}</h4><p class="st"></p><div class="row"><span>Allumée</span><button class="switch" role="switch" data-toggle="${esc(d.id)}" aria-label="${esc(d.name)}"></button></div></div></div>
+    ${can(d, "brightness") ? `<div><p class="lbl">Intensité <span data-fxpct></span></p><input class="fx-range" type="range" min="1" max="${Math.max(2, Number(d.points.brightness.max) || 100)}" step="1" data-fxnum="brightness" aria-label="Intensité"></div>` : ""}
     ${dots ? `<div><p class="lbl">Couleur</p><div class="fx-dots">${dots}</div></div>` : ""}
     ${chips ? `<div><p class="lbl">Effet</p><div class="fx-chips">${chips}</div></div>` : ""}
     ${sw ? `<div class="fx-prog"><div class="row"><span>Programmation auto</span><button class="switch" role="switch" data-fxswitch="${sw}" aria-label="Programmation automatique"></button></div>
@@ -652,6 +655,8 @@ function fxHtml(d, card) {
     <div class="fx-acts">${btn(/^mode_nuit/, "🌙 Mode nuit")}${btn(/^reveil_vert/, "🌿 Réveil vert")}${btn(/^decollage$/, "🚀 Décollage !", "go")}</div>
   </div>`;
 }
+/* intensité connue de la fusée (nombre ≥ 1), ou null si l'appareil ne l'a pas encore dite */
+function fxBright(d) { const b = pv(d, "brightness"); return typeof b === "number" && isFinite(b) ? Math.max(1, Math.round(b)) : null; }
 function openFx(id) {
   const d = S.devices.get(id), card = d && cardOf(d); if (!card) return;
   $("fxBody").innerHTML = fxHtml(d, card); paintFx(d); $("fxDlg").showModal();
@@ -666,7 +671,10 @@ function paintFx(d) {
   el.querySelectorAll("[data-fxsel]").forEach((b) => { b.classList.toggle("sel", on && b.dataset.fxsel === pv(d, sel)); b.disabled = !ok; });
   el.querySelectorAll("[data-fxeff]").forEach((b) => { b.classList.toggle("sel", on && b.dataset.fxeff === (eff || "None")); b.disabled = !ok; });
   el.querySelectorAll("[data-fxswitch]").forEach((b) => { b.setAttribute("aria-checked", String(!!pv(d, b.dataset.fxswitch))); b.disabled = !ok; });
-  el.querySelectorAll("[data-fxnum]").forEach((x) => { const v = pv(d, x.dataset.fxnum); if (v != null && document.activeElement !== x) x.value = String(v); x.disabled = !ok; });
+  el.querySelectorAll("[data-fxnum]").forEach((x) => { const v = pv(d, x.dataset.fxnum); if (v != null && document.activeElement !== x && S.fxDrag !== x) x.value = String(v); x.disabled = !ok; });
+  const rg = el.querySelector(".fx-range"), pct = el.querySelector("[data-fxpct]"), b = fxBright(d);
+  if (rg) { rg.disabled = !ok || b === null; if (b !== null && document.activeElement !== rg && S.fxDrag !== rg) rg.value = String(b); }
+  if (rg && pct && document.activeElement !== rg && S.fxDrag !== rg) pct.textContent = b === null ? "" : `· ${b} %`;
   el.querySelectorAll("[data-fxpress]").forEach((b) => { b.disabled = !ok; });
 }
 function paintOff() {
@@ -800,7 +808,7 @@ slider($("temp"), "color_temp", (x) => { const d = S.devices.get(S.sel), [lo, hi
 document.addEventListener("click", (e) => {
   const fo = e.target.closest("[data-fxopen]");
   if (fo) { openFx(fo.dataset.fxopen); return; }
-  if (e.target.closest("[data-fxclose]") || e.target === $("fxDlg")) { $("fxDlg").close(); return; }
+  if (e.target.closest("[data-fxclose]") || (e.target === $("fxDlg") && S.fxDown === $("fxDlg"))) { $("fxDlg").close(); return; }
   const fx = e.target.closest(".fx");
   if (fx) {
     const id = fx.dataset.fx, d = S.devices.get(id), b = e.target.closest("button");
@@ -852,7 +860,14 @@ async function runScene(id, btn) {
   else toast((r.data && (r.data.message || r.data.error)) || "Refusé");
 }
 
-document.addEventListener("change", (e) => { const x = e.target.closest("[data-fxnum]"); if (x) send(x.closest(".fx").dataset.fx, x.dataset.fxnum, Number(x.value)); });
+document.addEventListener("change", (e) => { const x = e.target.closest("[data-fxnum]"); if (x) { send(x.closest(".fx").dataset.fx, x.dataset.fxnum, Number(x.value)); if (x.type === "range" && S.fxPtr === x) { S.fxPtr = null; x.blur(); } } });
+document.addEventListener("pointerdown", (e) => { const x = e.target.closest(".fx-range"); S.fxDrag = x; S.fxPtr = x; S.fxDown = e.target; });
+document.addEventListener("keydown", (e) => { if (e.target.closest && e.target.closest(".fx-range")) S.fxPtr = null; });
+const fxDragEnd = (e) => { S.fxDrag = null;
+  if (e.type === "pointerup" && S.fxPtr) { const x = S.fxPtr; setTimeout(() => { if (S.fxPtr === x) { S.fxPtr = null; x.blur(); const f = x.closest(".fx"), d = f && S.devices.get(f.dataset.fx); if (d) paintFx(d); } }, 300); }
+  if (e.type === "pointercancel" && S.fxPtr) { const x = S.fxPtr; S.fxPtr = null; x.blur(); const f = x.closest(".fx"), d = f && S.devices.get(f.dataset.fx); if (d) paintFx(d); } };   // pas de repeinte ici : « change » peut arriver après et doit lire la valeur du doigt
+document.addEventListener("pointerup", fxDragEnd); document.addEventListener("pointercancel", fxDragEnd);
+document.addEventListener("input", (e) => { const x = e.target.closest(".fx-range"), p = x && x.closest(".fx").querySelector("[data-fxpct]"); if (p) p.textContent = `· ${x.value} %`; });
 
 /* ---------- association du téléphone ---------- */
 async function loadMe() {
