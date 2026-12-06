@@ -547,7 +547,7 @@ function renderStage() {
   }
   st.querySelectorAll(".glow,.strip,.spot").forEach((n) => n.remove());
   for (const li of lay.lights.filter((x) => x.floor === floor.id)) {
-    const d = S.devices.get(li.device); if (!d) continue;
+    const d = S.devices.get(li.device); if (!d || !isLight(d)) continue;   // seules les lumières ont un point
     if (li.glow) { const g = document.createElement("div"); g.className = "glow"; g.dataset.dev = d.id; st.append(g); }
     if (li.strip) { const s = document.createElement("div"); s.className = "strip"; s.dataset.dev = d.id; st.append(s); }
     const b = document.createElement("button"); b.className = "spot"; b.dataset.dev = d.id;
@@ -610,7 +610,7 @@ function roomsOfFloor(lights, lay, floor) {
     .map((x) => x.room);
 }
 function renderRooms() {
-  const lights = [...S.devices.values()].filter((d) => isLight(d) || isSensor(d));
+  const lights = [...S.devices.values()].filter((d) => isLight(d));   // les capteurs servent aux automatismes, pas à la liste
   if (!lights.length) { $("rooms").innerHTML = `<p class="empty">Aucune lumière pour l'instant.</p>`; return; }
   const rooms = roomsOfFloor(lights, S.layout, S.floor);
   if (!rooms.length) { $("rooms").innerHTML = `<p class="empty">Aucune lumière à cet étage.</p>`; return; }
@@ -619,8 +619,7 @@ function renderRooms() {
     sc.map((x) => `<button data-scene="${esc(x.id)}" ${roomLocked(room) ? "disabled" : ""}>${esc(x.name)}</button>`).join("")}</div>` : ""; };
   const off = (room) => room ? `<button class="alloff" data-alloff="${esc(room)}" aria-label="Tout éteindre : ${esc(room)}">${POWER}<span>Tout éteindre</span></button>` : "";
   $("rooms").innerHTML = rooms.map((room) => `<div class="room" data-room="${esc(room)}"><div class="rh"><h3>${esc(room || "Sans pièce")}</h3>${off(room)}</div>${chips(room)}${
-    lights.filter((d) => (d.room || "") === room).sort((a, b) => a.name.localeCompare(b.name, "fr")).map((d) => { if (isSensor(d)) return `<div class="dev sensor" data-dev="${esc(d.id)}"><span class="ico">${SENSOR}</span>
-        <span class="txt"><div class="n">${esc(d.name)}</div><div class="s"></div></span></div>`; const op = cardOf(d) ? "data-fxopen" : "data-open"; return `<div class="dev" data-dev="${esc(d.id)}"><button class="ico${cardOf(d) ? " rkt" : ""}" ${op}="${esc(d.id)}" aria-label="Régler ${esc(d.name)}">${cardOf(d) ? ROCKET : BULB}</button>
+    lights.filter((d) => (d.room || "") === room).sort((a, b) => a.name.localeCompare(b.name, "fr")).map((d) => { const op = cardOf(d) ? "data-fxopen" : "data-open"; return `<div class="dev" data-dev="${esc(d.id)}"><button class="ico${cardOf(d) ? " rkt" : ""}" ${op}="${esc(d.id)}" aria-label="Régler ${esc(d.name)}">${cardOf(d) ? ROCKET : BULB}</button>
         <button class="txt" ${op}="${esc(d.id)}"><div class="n">${esc(d.name)}</div><div class="s"></div></button>
         <button class="switch" role="switch" data-toggle="${esc(d.id)}" aria-label="${esc(d.name)}"></button></div>`; }).join("")}</div>`).join("");
   lights.forEach((d) => { paintRow(d); paintFx(d); });
@@ -826,7 +825,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.floor) { S.floor = t.dataset.floor; closeSheet(); renderFloors(); renderStage(); renderRooms(); return; }
   if (t.dataset.toggle) { const d = S.devices.get(t.dataset.toggle); if (d) send(d.id, "on", !isOn(d)); return; }
   if (t.dataset.open) { openSheet(t.dataset.open, true); return; }
-  if (t.classList.contains("spot")) { if (S.sel === t.dataset.dev) closeSheet(); else openSheet(t.dataset.dev); return; }
+  if (t.classList.contains("spot")) { const d = S.devices.get(t.dataset.dev); if (d && cardOf(d)) { closeSheet(); openFx(d.id); return; } if (S.sel === t.dataset.dev) closeSheet(); else openSheet(t.dataset.dev); return; }
   if (t.dataset.preset) { const p = PRESETS[+t.dataset.preset]; if (p.ct) send(S.sel, "color_temp", p.ct); else send(S.sel, "color", p.c); return; }
   if (t.id === "sToggle") { const d = S.devices.get(S.sel); if (d) send(d.id, "on", !isOn(d)); }
 });
