@@ -180,6 +180,17 @@ async def test_arrival_does_nothing_when_bright_or_light_already_on(home):
     assert not on(hub, L2) and "déjà allumée" in journal(hub, "bureau-arrivee")[-1]["resultat"]
 
 
+async def test_arrival_ignores_a_light_switched_off_at_the_wall(home):
+    hub, _, clock = home
+    clock["now"] = NIGHT
+    hub.update_point(L1, "on", True)  # dernier état connu : allumée…
+    hub.set_online(L1, False)         # …puis coupée à l'interrupteur
+    await asyncio.sleep(0.25)
+    hub.update_point(PRES, "occupied", True)
+    await wait_for(lambda: on(hub, L2), timeout=2)
+    assert journal(hub, "bureau-arrivee")[-1]["resultat"] == "done"
+
+
 async def test_brief_flicker_is_not_an_arrival(home):
     hub, _, _ = home
     hub.update_point(PRES, "occupied", True)  # au démarrage : on ne sait pas depuis quand la pièce était vide

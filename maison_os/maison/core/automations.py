@@ -201,7 +201,11 @@ class AutomationEngine:
                 lights = room_off(self.hub, c["room_lights_off"], lights_only=True)
                 if lights is None:
                     return False, f"aucune lumière dans {c['room_lights_off']}"
-                if lights.actions:
+                # une lampe hors ligne (coupée à l'interrupteur) garde son dernier état « allumée » :
+                # elle n'éclaire pas, elle ne doit pas bloquer l'arrivée
+                lit = [x for x in lights.actions
+                       if (d := self.hub.devices.get(x["device"])) is not None and d.online]
+                if lit:
                     return False, "une lumière est déjà allumée"
             else:
                 v = self._point(c["device"], c["key"])
